@@ -81,7 +81,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#soft"
-       id="linearGradient2"
+       id="linearGradient73"
        x1="10.304197"
        y1="77.444176"
        x2="19.523741"
@@ -91,7 +91,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#soft"
-       id="linearGradient3"
+       id="linearGradient74"
        x1="6.7082038"
        y1="120.74767"
        x2="17.888544"
@@ -101,7 +101,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#trail"
-       id="linearGradient4"
+       id="linearGradient75"
        x1="5.2623482"
        y1="150.50316"
        x2="16.664103"
@@ -111,7 +111,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#soft"
-       id="linearGradient5"
+       id="linearGradient76"
        x1="4.2183075"
        y1="234.69128"
        x2="17.256712"
@@ -121,7 +121,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#trail"
-       id="linearGradient6"
+       id="linearGradient77"
        x1="5.8131838"
        y1="245.64853"
        x2="17.854778"
@@ -131,7 +131,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#soft"
-       id="linearGradient7"
+       id="linearGradient78"
        x1="3.8924947"
        y1="292.87131"
        x2="16.737726"
@@ -141,7 +141,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#soft"
-       id="linearGradient8"
+       id="linearGradient79"
        x1="8.1044321"
        y1="264.29984"
        x2="18.59252"
@@ -151,7 +151,7 @@
     <linearGradient
        inkscape:collect="always"
        xlink:href="#soft"
-       id="linearGradient9"
+       id="linearGradient80"
        x1="13.023647"
        y1="222.51831"
        x2="21.085905"
@@ -166,12 +166,12 @@
      fill="#1c2127"
      id="rect7"
      inkscape:export-filename="StratusLogo.svg"
-     inkscape:export-xdpi="96"
-     inkscape:export-ydpi="96"
+     inkscape:export-xdpi="192"
+     inkscape:export-ydpi="192"
      x="0"
      y="0" />
   <g
-     transform="translate(43.62,1.75)"
+     transform="matrix(1.4513265,0,0,1.4513265,-8.9042508,-19.494616)"
      id="g17">
     <!-- Scanlines at an even 6px pitch. Lengths and faded ends form a flat, layered cloud bank; the ice-blue line is the one being drawn. -->
     <rect
@@ -181,7 +181,7 @@
        height="2.5"
        fill="url(#soft)"
        id="rect8"
-       style="fill:url(#linearGradient2)" />
+       style="fill:url(#linearGradient73)" />
     <rect
        x="30"
        y="27"
@@ -189,7 +189,7 @@
        height="2.5"
        fill="url(#soft)"
        id="rect9"
-       style="fill:url(#linearGradient3)" />
+       style="fill:url(#linearGradient74)" />
     <rect
        x="24"
        y="33"
@@ -197,7 +197,7 @@
        height="2.5"
        fill="url(#trail)"
        id="rect10"
-       style="fill:url(#linearGradient4)" />
+       style="fill:url(#linearGradient75)" />
     <rect
        x="20"
        y="39"
@@ -212,7 +212,7 @@
        height="2.5"
        fill="url(#soft)"
        id="rect12"
-       style="fill:url(#linearGradient5)" />
+       style="fill:url(#linearGradient76)" />
     <rect
        x="28"
        y="51"
@@ -221,7 +221,7 @@
        fill="url(#trail)"
        opacity="0.8"
        id="rect13"
-       style="fill:url(#linearGradient6)" />
+       style="fill:url(#linearGradient77)" />
     <rect
        x="20"
        y="57"
@@ -230,7 +230,7 @@
        fill="url(#soft)"
        opacity="0.6"
        id="rect14"
-       style="fill:url(#linearGradient7)" />
+       style="fill:url(#linearGradient78)" />
     <rect
        x="34"
        y="63"
@@ -239,7 +239,7 @@
        fill="url(#soft)"
        opacity="0.4"
        id="rect15"
-       style="fill:url(#linearGradient8)" />
+       style="fill:url(#linearGradient79)" />
     <rect
        x="42"
        y="69"
@@ -248,7 +248,7 @@
        fill="url(#soft)"
        opacity="0.25"
        id="rect16"
-       style="fill:url(#linearGradient9)" />
+       style="fill:url(#linearGradient80)" />
     <!-- Wordmark outlined from P052 (Palatino-style) so width never depends on the viewer's fonts. -->
     <path
        fill="#eceff2"
