@@ -189,6 +189,52 @@ void testGeneratedMips(Context& context) {
     context.device.destroy(texture);
 }
 
+void testRegeneratedMips(Context& context) {
+    Image checker;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x)
+            append(checker, (x + y) % 2 == 0 ? kPackedBlack : kPackedWhite);
+    Image red;
+    append(red, kPackedRed, static_cast<size_t>(kSize) * kSize);
+    const auto texture = context.device.createTexture(
+        {.width = kSize, .height = kSize, .mipLevels = stratus::kFullMipChain});
+    const stratus::TextureRegion whole{0, 0, kSize, kSize};
+
+    const auto regenerate = [&](const Image& data) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return Pixel{};
+        context.expect(commands->updateTexture(texture, whole, data), "update failed");
+        context.expect(commands->generateMipmaps(texture), "could not regenerate mipmaps");
+        commands->beginRenderPass({.target = context.target});
+        draw(*commands, context, texture, context.nearest, {3.0f, 1.0f});
+        commands->endRenderPass();
+        context.device.endFrame();
+        return pixelAt(readTarget(context), kHalf, kHalf);
+    };
+    const Pixel gray = regenerate(checker);
+    context.expect(std::abs(gray[0] - 128) <= kTolerance && gray[1] == gray[0],
+                   "mipmaps of an existing texture are wrong");
+    context.expect(matches(regenerate(red), kRed), "mipmaps did not follow a second update");
+
+    const auto flat = context.device.createTexture({.width = kSize, .height = kSize});
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    bool single = true;
+    bool inPass = true;
+    bool unknown = true;
+    if (stratus::CommandList* commands = context.device.beginFrame()) {
+        single = commands->generateMipmaps(flat);
+        unknown = commands->generateMipmaps({});
+        commands->beginRenderPass({.target = context.target});
+        inPass = commands->generateMipmaps(texture);
+        commands->endRenderPass();
+        context.device.endFrame();
+    }
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    context.expect(!single && !inPass && !unknown, "bad mipmap requests passed");
+    context.device.destroy(flat);
+    context.device.destroy(texture);
+}
+
 void testFormat(Context& context, stratus::TextureFormat format, std::span<const std::byte> texel,
                 const Pixel& wanted, const char* name) {
     if (!context.device.supportsFormat(format)) {
@@ -813,6 +859,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
 
     testMipLevels(context);
     testGeneratedMips(context);
+    testRegeneratedMips(context);
     testFormats(context);
     testCompressedMips(context);
     testUpdates(context);

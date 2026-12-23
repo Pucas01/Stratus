@@ -406,6 +406,7 @@ public:
     virtual void setStencilReference(uint8_t reference) = 0;
     virtual bool updateTexture(TextureHandle texture, const TextureRegion& region,
                                std::span<const std::byte> data) = 0;
+    virtual bool generateMipmaps(TextureHandle texture) = 0;
     virtual bool blit(const BlitDesc& desc) = 0;
     virtual ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas = {}) = 0;
     virtual void setViewport(const Viewport& viewport) = 0;

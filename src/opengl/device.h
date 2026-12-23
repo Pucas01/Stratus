@@ -62,6 +62,7 @@ public:
     void setStencilReference(uint8_t reference) override;
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
+    bool generateMipmaps(TextureHandle texture) override;
     bool blit(const BlitDesc& desc) override;
     ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
     ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;

@@ -226,6 +226,10 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_A,
                        componentSwizzle(desc.swizzle.a, GL_ALPHA));
 
+    if (desc.generateMipmaps && m_es && shape.format == TextureFormat::R32F) {
+        logging::error("gl", "mipmaps cannot be generated for this format");
+        return {};
+    }
     const uint32_t uploaded = desc.generateMipmaps ? 1 : shape.levels;
     const std::vector<std::byte> zeros(desc.data.empty() ? textureDataBytes(shape, uploaded) : 0);
     const std::byte* data = desc.data.empty() ? zeros.data() : desc.data.data();

@@ -189,8 +189,9 @@ bool VulkanDevice::canGenerateMipmaps(VkFormat format) const {
     VkFormatProperties properties{};
     vkGetPhysicalDeviceFormatProperties(m_device.physical_device.physical_device, format,
                                         &properties);
-    constexpr VkFormatFeatureFlags kNeeded =
-        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    constexpr VkFormatFeatureFlags kNeeded = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                             VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                             VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     return (properties.optimalTilingFeatures & kNeeded) == kNeeded;
 }
 
@@ -487,6 +488,30 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
     return {id};
+}
+
+bool VulkanDevice::generateMipmaps(TextureHandle texture) {
+    const auto found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || found == m_textures.end()) {
+        logging::error("vk", "mipmaps are generated inside a frame, outside a pass");
+        return false;
+    }
+    const TextureShape& shape = found->second.shape;
+    if (shape.levels < 2 || isCompressed(shape.format) ||
+        !canGenerateMipmaps(textureFormat(shape.format))) {
+        logging::error("vk", "mipmaps cannot be generated for this texture");
+        return false;
+    }
+
+    const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
+    const VkImage image = found->second.image;
+    transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0, shape.levels);
+    generateLevels(commands, image, shape);
+    transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+               shape.levels);
+    return true;
 }
 
 bool VulkanDevice::blit(const BlitDesc& desc) {

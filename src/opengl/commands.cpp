@@ -163,6 +163,23 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     setScissor({0, 0, width, height});
 }
 
+bool OpenGLDevice::generateMipmaps(TextureHandle texture) {
+    const auto found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || found == m_textures.end()) {
+        logging::error("gl", "mipmaps are generated inside a frame, outside a pass");
+        return false;
+    }
+    const TextureShape& shape = found->second.shape;
+    if (shape.levels < 2 || isCompressed(shape.format) ||
+        (m_es && shape.format == TextureFormat::R32F)) {
+        logging::error("gl", "mipmaps cannot be generated for this texture");
+        return false;
+    }
+    m_gl.BindTexture(found->second.target, found->second.name);
+    m_gl.GenerateMipmap(found->second.target);
+    return true;
+}
+
 bool OpenGLDevice::blit(const BlitDesc& desc) {
     const auto source = m_textures.find(desc.source.id);
     const auto target = m_textures.find(desc.target.id);
