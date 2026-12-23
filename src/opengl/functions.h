@@ -107,15 +107,20 @@
     X(PFNGLUSEPROGRAMPROC, UseProgram)                                                             \
     X(PFNGLUNMAPBUFFERPROC, UnmapBuffer)                                                           \
     X(PFNGLVERTEXATTRIBDIVISORPROC, VertexAttribDivisor)                                           \
+    X(PFNGLVERTEXATTRIBIPOINTERPROC, VertexAttribIPointer)                                         \
     X(PFNGLVERTEXATTRIBPOINTERPROC, VertexAttribPointer)                                           \
     X(PFNGLVIEWPORTPROC, Viewport)
 
 namespace stratus::opengl {
 
+using BufferStorageFn = void(STRATUS_GL_CALL*)(GLenum target, GLsizeiptr size, const void* data,
+                                               GLbitfield flags);
+
 struct Functions {
 #define STRATUS_GL_MEMBER(type, name) type name = nullptr;
     STRATUS_GL_FUNCTIONS(STRATUS_GL_MEMBER)
 #undef STRATUS_GL_MEMBER
+    BufferStorageFn BufferStorage = nullptr;
 #if !defined(__ANDROID__)
     PFNGLPOLYGONMODEPROC PolygonMode = nullptr;
 #endif

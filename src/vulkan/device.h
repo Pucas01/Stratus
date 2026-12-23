@@ -43,6 +43,8 @@ public:
     ~VulkanDevice() override;
 
     BufferHandle createBuffer(const BufferDesc& desc) override;
+    bool updateBuffer(BufferHandle buffer, uint32_t offset,
+                      std::span<const std::byte> data) override;
     TextureHandle createTexture(const TextureDesc& desc) override;
     SamplerHandle createSampler(const SamplerDesc& desc) override;
     ShaderHandle createShader(const ShaderDesc& desc) override;
@@ -105,6 +107,7 @@ private:
         BufferUsage usage = BufferUsage::Storage;
         size_t size = 0;
         bool transient = false;
+        std::byte* mapped = nullptr;
     };
 
     struct Texture {
@@ -239,6 +242,9 @@ private:
     std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
     size_t m_maxUniformRange = 0;
     std::array<bool, kBindGroupCount> m_dirtyGroups{};
+    std::array<uint32_t, kMaxUniformSlots> m_dynamicOffsets{};
+    VkDescriptorSet m_uniformSet = VK_NULL_HANDLE;
+    bool m_rebindUniforms = false;
     TextureHandle m_defaultTexture;
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;

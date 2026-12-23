@@ -62,6 +62,7 @@ VkFormat vertexFormat(VertexFormat format) {
         case VertexFormat::Float3: return VK_FORMAT_R32G32B32_SFLOAT;
         case VertexFormat::Float4: return VK_FORMAT_R32G32B32A32_SFLOAT;
         case VertexFormat::UByte4Norm: return VK_FORMAT_R8G8B8A8_UNORM;
+        case VertexFormat::UInt: return VK_FORMAT_R32_UINT;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -88,10 +89,12 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
     buffer.usage = usage;
     buffer.size = size;
     buffer.transient = transient;
+    VmaAllocationInfo allocated{};
     if (!check(vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &buffer.handle,
-                               &buffer.allocation, nullptr),
+                               &buffer.allocation, &allocated),
                "vmaCreateBuffer"))
         return {};
+    buffer.mapped = static_cast<std::byte*>(allocated.pMappedData);
 
     const uint32_t id = m_nextId++;
     m_buffers.emplace(id, buffer);
@@ -115,19 +118,36 @@ BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
     return handle;
 }
 
+bool VulkanDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
+                                std::span<const std::byte> data) {
+    const std::lock_guard lock(m_mutex);
+    const auto found = m_buffers.find(buffer.id);
+    if (found == m_buffers.end() || found->second.transient || data.empty() ||
+        offset > found->second.size || data.size() > found->second.size - offset) {
+        logging::error("vk", "buffer update is out of range");
+        return false;
+    }
+    return check(vmaCopyMemoryToAllocation(m_allocator, data.data(), found->second.allocation,
+                                           offset, data.size()),
+                 "vmaCopyMemoryToAllocation");
+}
+
 BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
     const std::lock_guard lock(m_mutex);
     if (!m_recording || data.empty()) {
         logging::error("vk", "transient data needs a frame and at least one byte");
         return {};
     }
-    const BufferSlice slice = m_transient[m_frameIndex].reserve(
-        usage, data.size(), [&](size_t capacity) { return allocateBuffer(capacity, usage, true); });
+    const size_t padding = usage == BufferUsage::Uniform ? m_maxUniformRange : 0;
+    const BufferSlice slice =
+        m_transient[m_frameIndex].reserve(usage, data.size(), [&](size_t capacity) {
+            return allocateBuffer(capacity + padding, usage, true);
+        });
     if (!slice) return {};
-    if (!check(vmaCopyMemoryToAllocation(m_allocator, data.data(),
-                                         m_buffers.at(slice.buffer.id).allocation, slice.offset,
-                                         data.size()),
-               "vmaCopyMemoryToAllocation"))
+    const Buffer& buffer = m_buffers.at(slice.buffer.id);
+    std::memcpy(buffer.mapped + slice.offset, data.data(), data.size());
+    if (!check(vmaFlushAllocation(m_allocator, buffer.allocation, slice.offset, data.size()),
+               "vmaFlushAllocation"))
         return {};
     return slice;
 }

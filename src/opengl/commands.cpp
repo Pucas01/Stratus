@@ -7,6 +7,8 @@
 namespace stratus::opengl {
 namespace {
 
+constexpr GLuint64 kFenceWaitNanoseconds = 100'000'000;
+
 GLenum drawMode(PrimitiveTopology topology) {
     switch (topology) {
         case PrimitiveTopology::Triangles: return GL_TRIANGLES;
@@ -57,6 +59,14 @@ CommandList* OpenGLDevice::beginFrame() {
         (m_width == 0 || m_height == 0 || (m_backbufferDirty && !resizeBackbuffer()))) {
         release();
         return nullptr;
+    }
+
+    if (GLsync& fence = m_frameFences[m_frameIndex]; fence) {
+        while (m_gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kFenceWaitNanoseconds) ==
+               GL_TIMEOUT_EXPIRED) {
+        }
+        m_gl.DeleteSync(fence);
+        fence = nullptr;
     }
 
     m_recording = true;
@@ -123,6 +133,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     }
     m_inPass = true;
     m_pipeline = 0;
+    m_applied = {};
 
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     m_gl.Disable(GL_SCISSOR_TEST);
@@ -340,14 +351,25 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
         if (texture->second.depth || (m_es && texture->second.shape.format == TextureFormat::R32F))
             sampler = m_samplers.find(m_nearestSampler.id);
 
-        m_gl.ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
-        m_gl.BindTexture(texture->second.target, texture->second.name);
-        m_gl.BindSampler(static_cast<GLuint>(unit), sampler->second);
+        BoundUnit uncached;
+        BoundUnit& bound = unit < m_applied.units.size() ? m_applied.units[unit] : uncached;
+        if (bound.texture != texture->second.name) {
+            m_gl.ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
+            m_gl.BindTexture(texture->second.target, texture->second.name);
+            bound.texture = texture->second.name;
+        }
+        if (bound.sampler != sampler->second) {
+            m_gl.BindSampler(static_cast<GLuint>(unit), sampler->second);
+            bound.sampler = sampler->second;
+        }
     }
 }
 
 void OpenGLDevice::bindBuffers() {
-    m_gl.BindBufferBase(GL_UNIFORM_BUFFER, kConstantBinding, m_constantBuffer);
+    if (!m_applied.constants) {
+        m_gl.BindBufferBase(GL_UNIFORM_BUFFER, kConstantBinding, m_constantBuffer);
+        m_applied.constants = true;
+    }
     for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
         auto buffer = m_buffers.find(m_boundBuffers[slot]);
         size_t offset = m_boundOffsets[slot];
@@ -355,9 +377,12 @@ void OpenGLDevice::bindBuffers() {
             buffer = m_buffers.find(m_defaultBuffer.id);
             offset = 0;
         }
-        m_gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, buffer->second.name,
-                             static_cast<GLintptr>(offset),
-                             static_cast<GLsizeiptr>(buffer->second.size - offset));
+        const BoundRange range{buffer->second.name, offset, buffer->second.size - offset};
+        if (m_applied.storage[slot] == range) continue;
+        m_applied.storage[slot] = range;
+        m_gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, range.buffer,
+                             static_cast<GLintptr>(range.offset),
+                             static_cast<GLsizeiptr>(range.size));
     }
     for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
         auto buffer = m_buffers.find(m_boundUniforms[slot]);
@@ -366,9 +391,13 @@ void OpenGLDevice::bindBuffers() {
             buffer = m_buffers.find(m_defaultUniform.id);
             offset = 0;
         }
-        const size_t size = std::min(buffer->second.size - offset, m_maxUniformRange);
-        m_gl.BindBufferRange(GL_UNIFORM_BUFFER, kUniformBindingBase + slot, buffer->second.name,
-                             static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size));
+        const BoundRange range{buffer->second.name, offset,
+                               std::min(buffer->second.size - offset, m_maxUniformRange)};
+        if (m_applied.uniforms[slot] == range) continue;
+        m_applied.uniforms[slot] = range;
+        m_gl.BindBufferRange(GL_UNIFORM_BUFFER, kUniformBindingBase + slot, range.buffer,
+                             static_cast<GLintptr>(range.offset),
+                             static_cast<GLsizeiptr>(range.size));
     }
 }
 
@@ -397,9 +426,7 @@ void OpenGLDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t 
 }
 
 bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance) {
-    for (uint32_t location = 0; location < kMaxVertexAttributes; ++location)
-        m_gl.DisableVertexAttribArray(location);
-
+    uint32_t enabled = 0;
     for (const VertexAttribute& attribute : pipeline.attributes) {
         const VertexBinding& binding = m_vertexBindings[attribute.buffer];
         const auto buffer = m_buffers.find(binding.buffer);
@@ -411,15 +438,39 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
         size_t offset = static_cast<size_t>(binding.offset) + attribute.offset;
         if (layout.perInstance) offset += static_cast<size_t>(firstInstance) * layout.stride;
 
+        const uint32_t location = attribute.location;
+        enabled |= 1u << location;
+        const BoundAttribute wanted{buffer->second.name, offset, layout.stride, attribute.format,
+                                    layout.perInstance};
+        if (m_applied.attributes[location] == wanted) continue;
+        m_applied.attributes[location] = wanted;
+
         const bool bytes = attribute.format == VertexFormat::UByte4Norm;
-        m_gl.BindBuffer(GL_ARRAY_BUFFER, buffer->second.name);
-        m_gl.VertexAttribPointer(attribute.location, componentCount(attribute.format),
-                                 bytes ? GL_UNSIGNED_BYTE : GL_FLOAT, bytes ? GL_TRUE : GL_FALSE,
-                                 static_cast<GLsizei>(layout.stride),
-                                 reinterpret_cast<const void*>(offset));
-        m_gl.VertexAttribDivisor(attribute.location, layout.perInstance ? 1 : 0);
-        m_gl.EnableVertexAttribArray(attribute.location);
+        m_gl.BindBuffer(GL_ARRAY_BUFFER, wanted.buffer);
+        if (attribute.format == VertexFormat::UInt)
+            m_gl.VertexAttribIPointer(location, 1, GL_UNSIGNED_INT,
+                                      static_cast<GLsizei>(layout.stride),
+                                      reinterpret_cast<const void*>(offset));
+        else
+            m_gl.VertexAttribPointer(
+                location, componentCount(attribute.format), bytes ? GL_UNSIGNED_BYTE : GL_FLOAT,
+                bytes ? GL_TRUE : GL_FALSE, static_cast<GLsizei>(layout.stride),
+                reinterpret_cast<const void*>(offset));
+        m_gl.VertexAttribDivisor(location, layout.perInstance ? 1 : 0);
     }
+
+    for (uint32_t location = 0; location < kMaxVertexAttributes; ++location) {
+        const uint32_t bit = 1u << location;
+        const bool wanted = enabled & bit;
+        const bool current = m_applied.enabledAttributes & bit;
+        if (m_applied.attributesKnown && wanted == current) continue;
+        if (wanted)
+            m_gl.EnableVertexAttribArray(location);
+        else
+            m_gl.DisableVertexAttribArray(location);
+    }
+    m_applied.enabledAttributes = enabled;
+    m_applied.attributesKnown = true;
     return true;
 }
 
@@ -428,13 +479,19 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
     if (!m_inPass || found == m_pipelines.end()) return nullptr;
     const Pipeline& pipeline = found->second;
 
-    m_gl.UseProgram(pipeline.program);
-    applyState(pipeline);
+    if (m_applied.pipeline != m_pipeline) {
+        m_gl.UseProgram(pipeline.program);
+        applyState(pipeline);
+        m_applied.pipeline = m_pipeline;
+        m_applied.baseInstance = -1;
+    }
     bindSamplers(pipeline);
     bindBuffers();
     if (!bindVertexBuffers(pipeline, firstInstance)) return nullptr;
-    if (pipeline.baseInstance >= 0)
+    if (pipeline.baseInstance >= 0 && m_applied.baseInstance != firstInstance) {
         m_gl.Uniform1i(pipeline.baseInstance, static_cast<GLint>(firstInstance));
+        m_applied.baseInstance = firstInstance;
+    }
     return &pipeline;
 }
 
@@ -462,7 +519,10 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
     const bool small = m_indexType == IndexType::Uint16;
     const size_t indexSize = small ? sizeof(uint16_t) : sizeof(uint32_t);
     const size_t offset = m_indexBinding.offset + static_cast<size_t>(firstIndex) * indexSize;
-    m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->second.name);
+    if (m_applied.indexBuffer != indices->second.name) {
+        m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->second.name);
+        m_applied.indexBuffer = indices->second.name;
+    }
     m_gl.DrawElementsInstancedBaseVertex(
         drawMode(pipeline->topology), static_cast<GLsizei>(indexCount),
         small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, reinterpret_cast<const void*>(offset),
@@ -473,8 +533,10 @@ void OpenGLDevice::endFrame() {
     const Scope scope(*this);
     if (!m_recording) return;
     m_recording = false;
+    const uint32_t finished = m_frameIndex;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
     if (m_headless) {
+        m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         m_gl.Flush();
         release();
         return;
@@ -485,6 +547,7 @@ void OpenGLDevice::endFrame() {
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     m_gl.Disable(GL_SCISSOR_TEST);
     m_gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     m_context->swapBuffers();
     release();
 }

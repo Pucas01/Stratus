@@ -640,20 +640,29 @@ bool VulkanDevice::updateTexture(TextureHandle texture, const TextureRegion& reg
     return true;
 }
 
+namespace {
+
+VkSamplerAddressMode addressMode(AddressMode mode) {
+    switch (mode) {
+        case AddressMode::Repeat: return VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        case AddressMode::MirroredRepeat: return VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT;
+        default: return VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    }
+}
+
+} // namespace
+
 SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
     const std::lock_guard lock(m_mutex);
     const VkFilter filter = desc.filter == Filter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-    const VkSamplerAddressMode address = desc.address == AddressMode::Repeat
-                                             ? VK_SAMPLER_ADDRESS_MODE_REPEAT
-                                             : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 
     VkSamplerCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     info.magFilter = filter;
     info.minFilter = filter;
-    info.addressModeU = address;
-    info.addressModeV = address;
-    info.addressModeW = address;
+    info.addressModeU = addressMode(desc.addressU);
+    info.addressModeV = addressMode(desc.addressV);
+    info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.mipmapMode = desc.mipFilter == Filter::Linear ? VK_SAMPLER_MIPMAP_MODE_LINEAR
                                                        : VK_SAMPLER_MIPMAP_MODE_NEAREST;
     info.maxAnisotropy = std::clamp(desc.maxAnisotropy, 1.0f, m_maxAnisotropy);

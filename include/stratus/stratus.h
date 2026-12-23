@@ -89,6 +89,7 @@ enum class Filter {
 enum class AddressMode {
     Repeat,
     ClampToEdge,
+    MirroredRepeat,
 };
 
 enum class BufferUsage {
@@ -109,6 +110,7 @@ enum class VertexFormat {
     Float3,
     Float4,
     UByte4Norm,
+    UInt,
 };
 
 enum class BlendFactor {
@@ -297,7 +299,8 @@ size_t textureBytes(TextureFormat format, uint32_t width, uint32_t height);
 
 struct SamplerDesc {
     Filter filter = Filter::Linear;
-    AddressMode address = AddressMode::ClampToEdge;
+    AddressMode addressU = AddressMode::ClampToEdge;
+    AddressMode addressV = AddressMode::ClampToEdge;
     Filter mipFilter = Filter::Linear;
     float maxAnisotropy = 1.0f;
     float lodBias = 0.0f;
@@ -429,6 +432,8 @@ public:
     virtual ~Device() = default;
 
     virtual BufferHandle createBuffer(const BufferDesc& desc) = 0;
+    virtual bool updateBuffer(BufferHandle buffer, uint32_t offset,
+                              std::span<const std::byte> data) = 0;
     virtual TextureHandle createTexture(const TextureDesc& desc) = 0;
     virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
     virtual ShaderHandle createShader(const ShaderDesc& desc) = 0;

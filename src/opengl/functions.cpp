@@ -12,6 +12,11 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     }
     STRATUS_GL_FUNCTIONS(STRATUS_GL_LOAD)
 #undef STRATUS_GL_LOAD
+    functions.BufferStorage =
+        reinterpret_cast<BufferStorageFn>(context.procAddress("glBufferStorage"));
+    if (!functions.BufferStorage)
+        functions.BufferStorage =
+            reinterpret_cast<BufferStorageFn>(context.procAddress("glBufferStorageEXT"));
 #if !defined(__ANDROID__)
     functions.PolygonMode =
         reinterpret_cast<PFNGLPOLYGONMODEPROC>(context.procAddress("glPolygonMode"));

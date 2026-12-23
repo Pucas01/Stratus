@@ -9,6 +9,10 @@
 namespace stratus::opengl {
 namespace {
 
+constexpr GLbitfield kMapPersistent = 0x0040;
+constexpr GLbitfield kMapCoherent = 0x0080;
+constexpr GLbitfield kPersistentWrite = GL_MAP_WRITE_BIT | kMapPersistent | kMapCoherent;
+
 constexpr GLenum kCompressedBc1 = 0x83F1;
 constexpr GLenum kCompressedBc3 = 0x83F3;
 constexpr GLenum kCompressedBc7 = 0x8E8C;
@@ -149,11 +153,24 @@ BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const 
     GLuint buffer = 0;
     m_gl.GenBuffers(1, &buffer);
     m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-    m_gl.BufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
-                    transient ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+    std::byte* mapped = nullptr;
+    if (transient && m_hasBufferStorage) {
+        m_gl.BufferStorage(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
+                           kPersistentWrite);
+        mapped = static_cast<std::byte*>(m_gl.MapBufferRange(
+            GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(size), kPersistentWrite));
+        if (!mapped) {
+            logging::error("gl", "could not map a transient buffer");
+            m_gl.DeleteBuffers(1, &buffer);
+            return {};
+        }
+    } else {
+        m_gl.BufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
+                        transient ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+    }
 
     const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, Buffer{buffer, usage, size, transient});
+    m_buffers.emplace(id, Buffer{buffer, usage, size, transient, mapped});
     return {id};
 }
 
@@ -164,6 +181,21 @@ BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
         return {};
     }
     return allocateBuffer(desc.data.size(), desc.usage, desc.data.data(), false);
+}
+
+bool OpenGLDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
+                                std::span<const std::byte> data) {
+    const Scope scope(*this);
+    const auto found = m_buffers.find(buffer.id);
+    if (found == m_buffers.end() || found->second.transient || data.empty() ||
+        offset > found->second.size || data.size() > found->second.size - offset) {
+        logging::error("gl", "buffer update is out of range");
+        return false;
+    }
+    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, found->second.name);
+    m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(offset),
+                       static_cast<GLsizeiptr>(data.size()), data.data());
+    return true;
 }
 
 BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
@@ -177,14 +209,20 @@ BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, Buffer
             return allocateBuffer(capacity, usage, nullptr, true);
         });
     if (!slice) return {};
-    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_buffers.at(slice.buffer.id).name);
-    m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(slice.offset),
-                       static_cast<GLsizeiptr>(data.size()), data.data());
+    const Buffer& target = m_buffers.at(slice.buffer.id);
+    if (target.mapped) {
+        std::memcpy(target.mapped + slice.offset, data.data(), data.size());
+    } else {
+        m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, target.name);
+        m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(slice.offset),
+                           static_cast<GLsizeiptr>(data.size()), data.data());
+    }
     return slice;
 }
 
 TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const Scope scope(*this);
+    m_applied = {};
     TextureShape shape;
     if (!resolveTexture(desc, "gl", shape)) return {};
     if (isDepth(shape.format)) {
@@ -267,6 +305,7 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
 
 bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
     const Scope scope(*this);
+    m_applied = {};
     const auto found = m_textures.find(texture.id);
     if (m_recording || found == m_textures.end() ||
         (!found->second.framebuffer && !found->second.depth)) {
@@ -300,6 +339,7 @@ bool OpenGLDevice::readColor(const Texture& texture, std::span<std::byte> pixels
 
 ReadbackHandle OpenGLDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
     const Scope scope(*this);
+    m_applied = {};
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end() ||
         (!found->second.framebuffer && !found->second.depth)) {
@@ -420,6 +460,7 @@ void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& regi
 bool OpenGLDevice::updateTexture(TextureHandle texture, const TextureRegion& region,
                                  std::span<const std::byte> data) {
     const Scope scope(*this);
+    m_applied = {};
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end()) {
         logging::error("gl", "textures are updated inside a frame, outside a render pass");
@@ -447,18 +488,29 @@ bool OpenGLDevice::supportsFormat(TextureFormat format) const {
     }
 }
 
+namespace {
+
+GLint addressMode(AddressMode mode) {
+    switch (mode) {
+        case AddressMode::Repeat: return GL_REPEAT;
+        case AddressMode::MirroredRepeat: return GL_MIRRORED_REPEAT;
+        default: return GL_CLAMP_TO_EDGE;
+    }
+}
+
+} // namespace
+
 SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
     const Scope scope(*this);
     const GLint filter = desc.filter == Filter::Linear ? GL_LINEAR : GL_NEAREST;
-    const GLint address = desc.address == AddressMode::Repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
 
     GLuint sampler = 0;
     m_gl.GenSamplers(1, &sampler);
     m_gl.SamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, minFilter(desc));
     m_gl.SamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, filter);
-    m_gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_S, address);
-    m_gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_T, address);
-    m_gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_R, address);
+    m_gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_S, addressMode(desc.addressU));
+    m_gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_T, addressMode(desc.addressV));
+    m_gl.SamplerParameteri(sampler, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
     m_gl.SamplerParameterf(sampler, GL_TEXTURE_MIN_LOD, desc.minLod);
     m_gl.SamplerParameterf(sampler, GL_TEXTURE_MAX_LOD, desc.maxLod);
     if (!m_es) m_gl.SamplerParameterf(sampler, kTextureLodBias, desc.lodBias);
@@ -504,6 +556,7 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
 
 PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
     const Scope scope(*this);
+    m_applied = {};
     auto vertex = m_shaders.find(desc.vertex.id);
     auto fragment = m_shaders.find(desc.fragment.id);
     if (vertex == m_shaders.end() || fragment == m_shaders.end() ||
@@ -580,6 +633,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 
 void OpenGLDevice::destroy(BufferHandle buffer) {
     const Scope scope(*this);
+    m_applied = {};
     auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.transient) return;
     m_gl.DeleteBuffers(1, &found->second.name);
@@ -588,6 +642,7 @@ void OpenGLDevice::destroy(BufferHandle buffer) {
 
 void OpenGLDevice::destroy(TextureHandle texture) {
     const Scope scope(*this);
+    m_applied = {};
     auto found = m_textures.find(texture.id);
     if (found == m_textures.end()) return;
     m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
@@ -597,6 +652,7 @@ void OpenGLDevice::destroy(TextureHandle texture) {
 
 void OpenGLDevice::destroy(SamplerHandle sampler) {
     const Scope scope(*this);
+    m_applied = {};
     auto found = m_samplers.find(sampler.id);
     if (found == m_samplers.end()) return;
     m_gl.DeleteSamplers(1, &found->second);
@@ -613,6 +669,7 @@ void OpenGLDevice::destroy(ShaderHandle shader) {
 
 void OpenGLDevice::destroy(PipelineHandle pipeline) {
     const Scope scope(*this);
+    m_applied = {};
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     m_gl.DeleteProgram(found->second.program);

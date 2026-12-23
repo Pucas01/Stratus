@@ -6,8 +6,10 @@
 #include "stratus/stratus.h"
 #include "texture_format.h"
 #include "transient_pool.h"
+#include "vertex_layout.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -17,6 +19,7 @@
 namespace stratus::opengl {
 
 inline constexpr uint32_t kFramesInFlight = 2;
+inline constexpr uint32_t kCachedTextureUnits = 32;
 
 struct GlFormat {
     GLenum internal = 0;
@@ -30,6 +33,8 @@ public:
     ~OpenGLDevice() override;
 
     BufferHandle createBuffer(const BufferDesc& desc) override;
+    bool updateBuffer(BufferHandle buffer, uint32_t offset,
+                      std::span<const std::byte> data) override;
     TextureHandle createTexture(const TextureDesc& desc) override;
     SamplerHandle createSampler(const SamplerDesc& desc) override;
     ShaderHandle createShader(const ShaderDesc& desc) override;
@@ -92,6 +97,7 @@ private:
         BufferUsage usage = BufferUsage::Storage;
         size_t size = 0;
         bool transient = false;
+        std::byte* mapped = nullptr;
     };
 
     struct VertexBinding {
@@ -128,6 +134,40 @@ private:
         std::vector<ColorTarget> targets;
         PrimitiveTopology topology = PrimitiveTopology::Triangles;
         FillMode fill = FillMode::Solid;
+    };
+
+    struct BoundUnit {
+        GLuint texture = 0;
+        GLuint sampler = 0;
+    };
+
+    struct BoundRange {
+        GLuint buffer = 0;
+        size_t offset = 0;
+        size_t size = 0;
+        bool operator==(const BoundRange&) const = default;
+    };
+
+    struct BoundAttribute {
+        GLuint buffer = 0;
+        size_t offset = 0;
+        uint32_t stride = 0;
+        VertexFormat format = VertexFormat::Float;
+        bool instanced = false;
+        bool operator==(const BoundAttribute&) const = default;
+    };
+
+    struct Applied {
+        uint32_t pipeline = 0;
+        int64_t baseInstance = -1;
+        bool constants = false;
+        bool attributesKnown = false;
+        uint32_t enabledAttributes = 0;
+        GLuint indexBuffer = 0;
+        std::array<BoundUnit, kCachedTextureUnits> units{};
+        std::array<BoundRange, kMaxBufferSlots> storage{};
+        std::array<BoundRange, kMaxUniformSlots> uniforms{};
+        std::array<BoundAttribute, kMaxVertexAttributes> attributes{};
     };
 
     class Scope {
@@ -177,6 +217,8 @@ private:
     bool m_hasS3tcSrgb = false;
     bool m_hasBptc = false;
     bool m_hasAstc = false;
+    bool m_hasBufferStorage = false;
+    std::array<GLsync, kFramesInFlight> m_frameFences{};
     float m_maxAnisotropy = 1.0f;
     std::string m_adapterName;
 
@@ -224,6 +266,7 @@ private:
     std::unordered_map<uint32_t, Shader> m_shaders;
     std::unordered_map<uint32_t, Pipeline> m_pipelines;
     uint32_t m_nextId = 1;
+    Applied m_applied;
 };
 
 } // namespace stratus::opengl

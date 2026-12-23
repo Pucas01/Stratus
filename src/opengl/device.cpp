@@ -102,6 +102,8 @@ OpenGLDevice::~OpenGLDevice() {
         m_gl.DeleteSamplers(1, &sampler);
     for (auto& [id, readback] : m_readbacks)
         deleteReadback(readback);
+    for (const GLsync fence : m_frameFences)
+        if (fence) m_gl.DeleteSync(fence);
     if (m_depthReadProgram) m_gl.DeleteProgram(m_depthReadProgram);
     m_gl.DeleteBuffers(1, &m_constantBuffer);
     m_gl.DeleteVertexArrays(1, &m_vertexArray);
@@ -146,6 +148,8 @@ void OpenGLDevice::queryExtensions() {
             m_hasS3tcSrgb = true;
         if (extension == "GL_EXT_texture_compression_bptc") m_hasBptc = true;
         if (extension == "GL_KHR_texture_compression_astc_ldr") m_hasAstc = true;
+        if (extension == "GL_ARB_buffer_storage" || extension == "GL_EXT_buffer_storage")
+            m_hasBufferStorage = m_gl.BufferStorage != nullptr;
         if (extension == "GL_EXT_texture_filter_anisotropic" ||
             extension == "GL_ARB_texture_filter_anisotropic")
             anisotropy = true;

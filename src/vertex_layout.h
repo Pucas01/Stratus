@@ -11,6 +11,7 @@ inline int componentCount(VertexFormat format) {
         case VertexFormat::Float3: return 3;
         case VertexFormat::Float4: return 4;
         case VertexFormat::UByte4Norm: return 4;
+        case VertexFormat::UInt: return 1;
     }
     return 0;
 }

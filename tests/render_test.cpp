@@ -578,6 +578,75 @@ bool runUniformScenes(stratus::Device& device, const char* backend, const Scene&
     return pipeline && stored && passed;
 }
 
+std::array<StateVertex, 6> rectVertices(float left, float right,
+                                        const std::array<float, 4>& color) {
+    return {{{{left, -0.5f, 0.0f}, color},
+             {{right, -0.5f, 0.0f}, color},
+             {{right, 0.5f, 0.0f}, color},
+             {{left, -0.5f, 0.0f}, color},
+             {{right, 0.5f, 0.0f}, color},
+             {{left, 0.5f, 0.0f}, color}}};
+}
+
+bool runUpdateScene(stratus::Device& device, const char* backend, const Scene& scene,
+                    std::vector<Image>& images) {
+    const std::array<StateVertex, 12> empty{};
+    const auto buffer =
+        device.createBuffer({std::as_bytes(std::span(empty)), stratus::BufferUsage::Vertex});
+    constexpr uint32_t kSecondRect = 6 * sizeof(StateVertex);
+    const auto update = [&](uint32_t offset, const std::array<StateVertex, 6>& vertices) {
+        return device.updateBuffer(buffer, offset, std::as_bytes(std::span(vertices)));
+    };
+    const auto draw = [&](stratus::CommandList& commands) {
+        commands.beginRenderPass({.target = scene.first, .clearColor = {0, 0, 1, 1}});
+        commands.setPipeline(scene.flat);
+        commands.setVertexBuffer(0, buffer);
+        commands.draw(12);
+        commands.endRenderPass();
+    };
+
+    Image image;
+    bool passed = expect(update(0, rectVertices(-0.8f, -0.2f, kSolidRed)) &&
+                             update(kSecondRect, rectVertices(0.2f, 0.8f, kSolidGreen)),
+                         backend, "buffer could not be updated");
+    passed &=
+        expect(render(device, scene.first, draw, image), backend, "updated buffer did not render");
+    passed &= expect(pixelAt(image, kSize / 4, kSize / 2) == kRed &&
+                         pixelAt(image, kSize * 3 / 4, kSize / 2) == kGreen &&
+                         pixelAt(image, kSize / 2, kSize / 2) == kBlue,
+                     backend, "updated buffer is wrong");
+    images.push_back(image);
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             passed &=
+                                 expect(update(kSecondRect, rectVertices(0.2f, 0.8f, kSolidRed)),
+                                        backend, "buffer could not be updated during a frame");
+                             draw(commands);
+                         },
+                         image),
+                     backend, "buffer updated during a frame did not render");
+    passed &= expect(pixelAt(image, kSize / 4, kSize / 2) == kRed &&
+                         pixelAt(image, kSize * 3 / 4, kSize / 2) == kRed,
+                     backend, "second buffer update is wrong");
+    images.push_back(image);
+
+    const std::array<std::byte, 4> bytes{};
+    passed &= expect(!device.updateBuffer(buffer, sizeof(empty), bytes) &&
+                         !device.updateBuffer(buffer, 0, {}) && !device.updateBuffer({}, 0, bytes),
+                     backend, "bad buffer update was accepted");
+    stratus::CommandList* commands = device.beginFrame();
+    if (!expect(commands, backend, "frame did not begin")) return false;
+    const auto slice = commands->writeTransient(bytes, stratus::BufferUsage::Vertex);
+    passed &= expect(!device.updateBuffer(slice.buffer, 0, bytes), backend,
+                     "transient buffer update was accepted");
+    device.endFrame();
+
+    device.destroy(buffer);
+    return passed;
+}
+
 bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>& images) {
     Scene scene;
     if (!expect(createScene(device, scene), backend, "could not create the scene")) return false;
@@ -705,6 +774,7 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
     passed &= runStateScenes(device, backend, scene, images);
     passed &= runRasterScenes(device, backend, scene, images);
     passed &= runUniformScenes(device, backend, scene, images);
+    passed &= runUpdateScene(device, backend, scene, images);
 
     device.waitIdle();
     return passed;
