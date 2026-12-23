@@ -594,6 +594,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
                       {{layout.colors[0], desc.blend, desc.colorWriteMask}},
                       desc.topology};
     pipeline.fill = desc.fill;
+    pipeline.depthClip = desc.depthClip;
     pipeline.targets.insert(pipeline.targets.end(), desc.extraTargets.begin(),
                             desc.extraTargets.end());
     for (const SamplerBinding& binding : fragment->second.samplers) {

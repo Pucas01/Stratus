@@ -138,6 +138,7 @@ void OpenGLDevice::queryExtensions() {
     bool anisotropy = false;
     m_hasBptc = !m_es;
     m_hasAstc = m_es;
+    m_hasDepthClamp = !m_es;
     for (GLint i = 0; i < count; ++i) {
         const auto* name =
             reinterpret_cast<const char*>(m_gl.GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
@@ -148,6 +149,7 @@ void OpenGLDevice::queryExtensions() {
             m_hasS3tcSrgb = true;
         if (extension == "GL_EXT_texture_compression_bptc") m_hasBptc = true;
         if (extension == "GL_KHR_texture_compression_astc_ldr") m_hasAstc = true;
+        if (extension == "GL_EXT_depth_clamp") m_hasDepthClamp = true;
         if (extension == "GL_ARB_buffer_storage" || extension == "GL_EXT_buffer_storage")
             m_hasBufferStorage = m_gl.BufferStorage != nullptr;
         if (extension == "GL_EXT_texture_filter_anisotropic" ||

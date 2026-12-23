@@ -92,6 +92,9 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     VkPhysicalDeviceFeatures lines{};
     lines.fillModeNonSolid = VK_TRUE;
     m_hasWireframe = physical.value().enable_features_if_present(lines);
+    VkPhysicalDeviceFeatures clamp{};
+    clamp.depthClamp = VK_TRUE;
+    m_hasDepthClamp = physical.value().enable_features_if_present(clamp);
     VkPhysicalDeviceFeatures bc{};
     bc.textureCompressionBC = VK_TRUE;
     m_hasBc = physical.value().enable_features_if_present(bc);

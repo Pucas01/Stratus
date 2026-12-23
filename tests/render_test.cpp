@@ -97,6 +97,7 @@ struct Scene {
     stratus::PipelineHandle stencilTest;
     stratus::PipelineHandle cull;
     stratus::PipelineHandle flat;
+    stratus::PipelineHandle clamped;
     stratus::PipelineHandle strip;
     stratus::PipelineHandle lines;
     stratus::PipelineHandle lineStrip;
@@ -163,6 +164,7 @@ stratus::PipelineHandle loadPointPipeline(stratus::Device& device) {
 
 void createStatePipelines(stratus::Device& device, Scene& scene) {
     scene.flat = loadStatePipeline(device, {});
+    scene.clamped = loadStatePipeline(device, {.depthClip = false});
     scene.strip =
         loadStatePipeline(device, {.topology = stratus::PrimitiveTopology::TriangleStrip});
     scene.lines = loadStatePipeline(device, {.topology = stratus::PrimitiveTopology::Lines});
@@ -212,7 +214,8 @@ bool createScene(stratus::Device& device, Scene& scene) {
            scene.nearest && scene.first && scene.second && scene.mesh && scene.meshVertices &&
            scene.meshOffsets && scene.meshIndices && scene.blend && scene.depth &&
            scene.stencilWrite && scene.stencilTest && scene.cull && scene.depthBuffer &&
-           scene.flat && scene.strip && scene.lines && scene.lineStrip && scene.points;
+           scene.clamped && scene.flat && scene.strip && scene.lines && scene.lineStrip &&
+           scene.points;
 }
 
 void drawTriangle(stratus::CommandList& commands, const Scene& scene) {
@@ -486,6 +489,25 @@ bool runStateScenes(stratus::Device& device, const char* backend, const Scene& s
                    std::abs(pixelAt(image, kSize * 3 / 4, kSize / 4)[0] - 204) <= kTolerance &&
                    pixelAt(image, 0, 0)[0] == 255,
                backend, "sampled depth is wrong");
+    images.push_back(image);
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass(
+                                 {.target = scene.first, .clearColor = {0, 0, 1, 1}});
+                             commands.setPipeline(scene.flat);
+                             drawRect(commands, -0.8f, -0.5f, -0.2f, 0.5f, 1.5f, kSolidRed);
+                             commands.setPipeline(scene.clamped);
+                             drawRect(commands, 0.2f, -0.5f, 0.8f, 0.5f, 1.5f, kSolidRed);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "depth clip scene did not render");
+    passed &= expect(pixelAt(image, kSize / 4, kSize / 2) == kBlue, backend, "depth clip is wrong");
+    passed &= expect(pixelAt(image, kSize * 3 / 4, kSize / 2) ==
+                         (device.supportsDepthClamp() ? kRed : kBlue),
+                     backend, "depth clamp is wrong");
     images.push_back(image);
 
     passed &= expect(render(

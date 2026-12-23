@@ -4,6 +4,8 @@
 namespace stratus::opengl {
 namespace {
 
+constexpr GLenum kDepthClamp = 0x864F;
+
 constexpr std::array<GLenum, 10> kBlendFactors{GL_ZERO,      GL_ONE,
                                                GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
                                                GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
@@ -58,6 +60,7 @@ void OpenGLDevice::applyState(const Pipeline& pipeline) {
                         writes(mask, kColorBlue), writes(mask, kColorAlpha));
     }
 
+    if (m_hasDepthClamp) toggle(kDepthClamp, !pipeline.depthClip);
     toggle(GL_DEPTH_TEST, pipeline.depth.test);
     m_gl.DepthFunc(lookup(kCompareOps, pipeline.depth.compare));
     m_gl.DepthMask(pipeline.depth.write ? GL_TRUE : GL_FALSE);

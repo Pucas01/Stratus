@@ -48,6 +48,7 @@ public:
 
     bool supportsFormat(TextureFormat format) const override;
     bool supportsWireframe() const override { return !m_es; }
+    bool supportsDepthClamp() const override { return m_hasDepthClamp; }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -134,6 +135,7 @@ private:
         std::vector<ColorTarget> targets;
         PrimitiveTopology topology = PrimitiveTopology::Triangles;
         FillMode fill = FillMode::Solid;
+        bool depthClip = true;
     };
 
     struct BoundUnit {
@@ -218,6 +220,7 @@ private:
     bool m_hasBptc = false;
     bool m_hasAstc = false;
     bool m_hasBufferStorage = false;
+    bool m_hasDepthClamp = false;
     std::array<GLsync, kFramesInFlight> m_frameFences{};
     float m_maxAnisotropy = 1.0f;
     std::string m_adapterName;

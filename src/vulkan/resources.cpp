@@ -263,6 +263,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     raster.polygonMode =
         desc.fill == FillMode::Wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     raster.cullMode = lookup(kCullModes, desc.cull);
+    raster.depthClampEnable = !desc.depthClip && m_hasDepthClamp ? VK_TRUE : VK_FALSE;
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;
 

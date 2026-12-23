@@ -374,6 +374,7 @@ struct PipelineDesc {
     TextureFormat depthFormat = TextureFormat::DepthStencil;
     std::span<const ColorTarget> extraTargets;
     FillMode fill = FillMode::Solid;
+    bool depthClip = true;
 };
 
 struct RenderPassDesc {
@@ -447,6 +448,7 @@ public:
 
     virtual bool supportsFormat(TextureFormat format) const = 0;
     virtual bool supportsWireframe() const = 0;
+    virtual bool supportsDepthClamp() const = 0;
     virtual void resize(uint32_t width, uint32_t height) = 0;
     virtual void setVsync(bool vsync) = 0;
     virtual CommandList* beginFrame() = 0;
