@@ -6,6 +6,8 @@ Needs CMake 3.24, Ninja, a C++20 compiler, the Vulkan headers and loader, and `d
 
 Runtime shader compiling uses [Slang](https://github.com/shader-slang/slang).
 
+The [Dear ImGui](https://github.com/ocornut/imgui) renderer is a separate library, `stratus::imgui`, built with `-DSTRATUS_IMGUI=ON`.
+
 ```sh
 cmake -B build --preset dev
 cmake --build build
