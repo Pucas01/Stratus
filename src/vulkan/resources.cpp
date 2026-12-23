@@ -133,8 +133,9 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
 void VulkanDevice::destroy(BufferHandle buffer) {
     auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.transient) return;
-    vkDeviceWaitIdle(m_device.device);
-    vmaDestroyBuffer(m_allocator, found->second.handle, found->second.allocation);
+    retire([this, gone = found->second] {
+        vmaDestroyBuffer(m_allocator, gone.handle, gone.allocation);
+    });
     m_buffers.erase(found);
 }
 
@@ -331,8 +332,8 @@ void VulkanDevice::destroy(ShaderHandle shader) {
 void VulkanDevice::destroy(PipelineHandle pipeline) {
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
-    vkDeviceWaitIdle(m_device.device);
-    vkDestroyPipeline(m_device.device, found->second.handle, nullptr);
+    retire(
+        [this, gone = found->second.handle] { vkDestroyPipeline(m_device.device, gone, nullptr); });
     m_pipelines.erase(found);
 }
 

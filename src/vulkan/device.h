@@ -128,6 +128,8 @@ private:
     bool createLayouts();
     bool createDefaultResources();
     bool acquireImage(const Frame& frame);
+    void retire(std::function<void()> release);
+    void releaseRetired(uint32_t frame);
     void presentImage();
     TextureHandle createDepthTexture(const TextureDesc& desc);
     bool submitOnce(const std::function<void(VkCommandBuffer)>& record);
@@ -173,6 +175,7 @@ private:
     std::vector<VkSemaphore> m_renderFinished;
     std::array<Frame, kFramesInFlight> m_frames{};
     uint32_t m_frameIndex = 0;
+    std::array<std::vector<std::function<void()>>, kFramesInFlight> m_retired;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<TransientPool, kFramesInFlight> m_staging;
     uint32_t m_imageIndex = 0;

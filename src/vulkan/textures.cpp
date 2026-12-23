@@ -550,18 +550,18 @@ SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
 void VulkanDevice::destroy(TextureHandle texture) {
     auto found = m_textures.find(texture.id);
     if (found == m_textures.end()) return;
-    vkDeviceWaitIdle(m_device.device);
-    vkDestroyImageView(m_device.device, found->second.attachmentView, nullptr);
-    vkDestroyImageView(m_device.device, found->second.view, nullptr);
-    vmaDestroyImage(m_allocator, found->second.image, found->second.allocation);
+    retire([this, gone = found->second] {
+        vkDestroyImageView(m_device.device, gone.attachmentView, nullptr);
+        vkDestroyImageView(m_device.device, gone.view, nullptr);
+        vmaDestroyImage(m_allocator, gone.image, gone.allocation);
+    });
     m_textures.erase(found);
 }
 
 void VulkanDevice::destroy(SamplerHandle sampler) {
     auto found = m_samplers.find(sampler.id);
     if (found == m_samplers.end()) return;
-    vkDeviceWaitIdle(m_device.device);
-    vkDestroySampler(m_device.device, found->second, nullptr);
+    retire([this, gone = found->second] { vkDestroySampler(m_device.device, gone, nullptr); });
     m_samplers.erase(found);
 }
 

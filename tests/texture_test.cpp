@@ -617,6 +617,50 @@ void testBlit(Context& context) {
     context.device.destroy(source);
 }
 
+void testDestroyInFlight(Context& context) {
+    const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                            "test_sample.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(context.device, stratus::ShaderStage::Fragment,
+                                              "test_sample.frag.spv", "psMain");
+    constexpr std::array<uint32_t, 4> kWords{};
+    constexpr int kRounds = 8;
+    for (int round = 0; round < kRounds; ++round) {
+        const auto texture = context.device.createTexture(
+            {.width = 1, .height = 1, .data = std::as_bytes(std::span(&kPackedRed, 1))});
+        const auto sampler = context.device.createSampler({.filter = stratus::Filter::Nearest});
+        const auto buffer = context.device.createBuffer({std::as_bytes(std::span(kWords))});
+        const auto pipeline =
+            context.device.createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
+        const bool between = round % 2 != 0;
+
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return;
+        const Constants constants{0.0f, 1.0f};
+        commands->beginRenderPass({.target = context.target});
+        commands->setPipeline(pipeline);
+        commands->setTexture(0, texture);
+        commands->setSampler(0, sampler);
+        commands->setBuffer(0, buffer);
+        commands->setConstants(std::as_bytes(std::span(&constants, 1)));
+        commands->draw(3);
+        const auto release = [&] {
+            context.device.destroy(texture);
+            context.device.destroy(sampler);
+            context.device.destroy(buffer);
+            context.device.destroy(pipeline);
+        };
+        if (!between) release();
+        commands->endRenderPass();
+        context.device.endFrame();
+        if (between) release();
+
+        context.expect(matches(pixelAt(readTarget(context), kHalf, kHalf), kRed),
+                       "a draw lost a resource that was destroyed after it");
+    }
+    context.device.destroy(vertex);
+    context.device.destroy(fragment);
+}
+
 void testRejected(Context& context) {
     stratus::logging::setMinLevel(stratus::LogLevel::Off);
     Image pixel;
@@ -673,6 +717,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testFloatDepth(context);
     testSwizzle(context);
     testBlit(context);
+    testDestroyInFlight(context);
     testRejected(context);
     device->waitIdle();
     return context.passed;

@@ -77,6 +77,7 @@ CommandList* VulkanDevice::beginFrame() {
 
     Frame& frame = m_frames[m_frameIndex];
     vkWaitForFences(m_device.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+    releaseRetired(m_frameIndex);
     if (!m_headless && !acquireImage(frame)) return nullptr;
 
     vkResetFences(m_device.device, 1, &frame.fence);

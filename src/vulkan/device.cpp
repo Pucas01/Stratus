@@ -198,6 +198,8 @@ bool VulkanDevice::createFrames() {
 VulkanDevice::~VulkanDevice() {
     if (m_device.device) {
         vkDeviceWaitIdle(m_device.device);
+        for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+            releaseRetired(frame);
         for (auto& [id, pipeline] : m_pipelines)
             vkDestroyPipeline(m_device.device, pipeline.handle, nullptr);
         for (auto& [id, shader] : m_shaders)
@@ -233,6 +235,20 @@ VulkanDevice::~VulkanDevice() {
 
 void VulkanDevice::waitIdle() {
     vkDeviceWaitIdle(m_device.device);
+    for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
+        if (!m_recording || frame != m_frameIndex) releaseRetired(frame);
+}
+
+void VulkanDevice::retire(std::function<void()> release) {
+    const uint32_t previous = (m_frameIndex + kFramesInFlight - 1) % kFramesInFlight;
+    m_retired[m_recording ? m_frameIndex : previous].push_back(std::move(release));
+    m_dirtyGroups.fill(true);
+}
+
+void VulkanDevice::releaseRetired(uint32_t frame) {
+    for (const std::function<void()>& release : m_retired[frame])
+        release();
+    m_retired[frame].clear();
 }
 
 } // namespace stratus::vulkan
