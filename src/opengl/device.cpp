@@ -25,7 +25,8 @@ std::unique_ptr<Device> OpenGLDevice::create(const DeviceDesc& desc) {
 }
 
 bool OpenGLDevice::init(const DeviceDesc& desc) {
-    if (!desc.window.window) {
+    m_headless = desc.window.system == WindowSystem::None;
+    if (!m_headless && !desc.window.window) {
         logging::error("gl", "no window");
         return false;
     }
@@ -72,8 +73,10 @@ OpenGLDevice::~OpenGLDevice() {
         m_gl.DeleteShader(shader.name);
     for (auto& [id, buffer] : m_buffers)
         m_gl.DeleteBuffers(1, &buffer);
-    for (auto& [id, texture] : m_textures)
+    for (auto& [id, texture] : m_textures) {
+        m_gl.DeleteFramebuffers(1, &texture.framebuffer);
         m_gl.DeleteTextures(1, &texture.name);
+    }
     for (auto& [id, sampler] : m_samplers)
         m_gl.DeleteSamplers(1, &sampler);
     m_gl.DeleteBuffers(1, &m_constantBuffer);

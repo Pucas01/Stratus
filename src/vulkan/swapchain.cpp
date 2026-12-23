@@ -4,6 +4,7 @@
 namespace stratus::vulkan {
 
 void VulkanDevice::resize(uint32_t width, uint32_t height) {
+    if (m_headless) return;
     m_requestedExtent = {width, height};
     m_swapchainDirty = true;
 }

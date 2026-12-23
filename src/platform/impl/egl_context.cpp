@@ -12,12 +12,14 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 namespace stratus::platform::impl {
 namespace {
 
 constexpr EGLint kColorBits = 8;
+constexpr EGLint kHeadlessSize = 1;
 constexpr EGLint kDesktopMajor = 4;
 constexpr EGLint kDesktopMinor = 3;
 constexpr EGLint kEsMajor = 3;
@@ -38,7 +40,7 @@ public:
 
 private:
     bool openDisplay(const NativeWindow& window);
-    bool chooseConfig(bool es, EGLConfig& config) const;
+    bool chooseConfig(bool es, EGLint surfaceType, EGLConfig& config) const;
     bool createSurface(const NativeWindow& window, EGLConfig config, uint32_t width,
                        uint32_t height);
 
@@ -56,8 +58,18 @@ bool fail(const char* what) {
     return false;
 }
 
+EGLDisplay headlessDisplay() {
+#if !defined(__ANDROID__)
+    const char* extensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+    if (extensions && std::strstr(extensions, "EGL_MESA_platform_surfaceless"))
+        return eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
+#endif
+    return eglGetDisplay(EGL_DEFAULT_DISPLAY);
+}
+
 bool EglContext::openDisplay(const NativeWindow& window) {
     switch (window.system) {
+        case WindowSystem::None: m_display = headlessDisplay(); break;
 #if defined(__ANDROID__)
         case WindowSystem::Android: m_display = eglGetDisplay(EGL_DEFAULT_DISPLAY); break;
 #else
@@ -75,9 +87,9 @@ bool EglContext::openDisplay(const NativeWindow& window) {
     return true;
 }
 
-bool EglContext::chooseConfig(bool es, EGLConfig& config) const {
+bool EglContext::chooseConfig(bool es, EGLint surfaceType, EGLConfig& config) const {
     const std::array<EGLint, 11> attributes{EGL_SURFACE_TYPE,
-                                            EGL_WINDOW_BIT,
+                                            surfaceType,
                                             EGL_RENDERABLE_TYPE,
                                             es ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_BIT,
                                             EGL_RED_SIZE,
@@ -110,6 +122,12 @@ bool EglContext::chooseConfig(bool es, EGLConfig& config) const {
 
 bool EglContext::createSurface(const NativeWindow& window, EGLConfig config,
                                [[maybe_unused]] uint32_t width, [[maybe_unused]] uint32_t height) {
+    if (window.system == WindowSystem::None) {
+        const std::array<EGLint, 5> size{EGL_WIDTH, kHeadlessSize, EGL_HEIGHT, kHeadlessSize,
+                                         EGL_NONE};
+        m_surface = eglCreatePbufferSurface(m_display, config, size.data());
+        return m_surface != EGL_NO_SURFACE || fail("eglCreatePbufferSurface");
+    }
 #if defined(__ANDROID__)
     m_surface = eglCreateWindowSurface(m_display, config,
                                        static_cast<EGLNativeWindowType>(window.window), nullptr);
@@ -135,7 +153,10 @@ bool EglContext::init(const NativeWindow& window, uint32_t width, uint32_t heigh
     if (!eglBindAPI(m_api)) return fail("eglBindAPI");
 
     EGLConfig config = nullptr;
-    if (!chooseConfig(desc.es, config) || !createSurface(window, config, width, height))
+    const EGLint surfaceType =
+        window.system == WindowSystem::None ? EGL_PBUFFER_BIT : EGL_WINDOW_BIT;
+    if (!chooseConfig(desc.es, surfaceType, config) ||
+        !createSurface(window, config, width, height))
         return false;
 
     std::vector<EGLint> attributes{EGL_CONTEXT_MAJOR_VERSION, desc.es ? kEsMajor : kDesktopMajor,

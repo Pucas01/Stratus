@@ -8,17 +8,12 @@ constexpr uint32_t kBytesPerPixel = 4;
 
 void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
                 VkImageLayout to) {
-    const bool toTransfer = to == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-
     VkImageMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-    barrier.srcStageMask = toTransfer ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_COPY_BIT;
-    barrier.srcAccessMask = toTransfer ? VK_ACCESS_2_NONE : VK_ACCESS_2_TRANSFER_WRITE_BIT;
-    barrier.dstStageMask = toTransfer ? VK_PIPELINE_STAGE_2_COPY_BIT
-                                      : VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-    barrier.dstAccessMask =
-        toTransfer ? VK_ACCESS_2_TRANSFER_WRITE_BIT : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     barrier.oldLayout = from;
     barrier.newLayout = to;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -35,7 +30,7 @@ void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImag
 
 } // namespace
 
-bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc) {
+bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record) {
     VkCommandBufferAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     allocateInfo.commandPool = m_uploadPool;
@@ -51,17 +46,7 @@ bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureD
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     bool ok = check(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
     if (ok) {
-        transition(commands, image, desc.layers, VK_IMAGE_LAYOUT_UNDEFINED,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, desc.layers};
-        region.imageExtent = {desc.width, desc.height, 1};
-        vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                               &region);
-
-        transition(commands, image, desc.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        record(commands);
 
         VkCommandBufferSubmitInfo commandInfo{};
         commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
@@ -78,11 +63,79 @@ bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureD
     return ok;
 }
 
+bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc) {
+    return submitOnce([&](VkCommandBuffer commands) {
+        transition(commands, image, desc.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, desc.layers};
+        region.imageExtent = {desc.width, desc.height, 1};
+        vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                               &region);
+
+        transition(commands, image, desc.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    });
+}
+
+bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
+    const auto found = m_textures.find(texture.id);
+    if (m_recording || found == m_textures.end() || !found->second.renderTarget) {
+        logging::error("vk", "only render targets can be read, outside a frame");
+        return false;
+    }
+    const VkExtent2D extent = found->second.extent;
+    const size_t expected = static_cast<size_t>(extent.width) * extent.height * kBytesPerPixel;
+    if (pixels.size() != expected) {
+        logging::error("vk", "readback buffer size does not match the texture");
+        return false;
+    }
+
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = expected;
+    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+    VmaAllocationCreateInfo allocationInfo{};
+    allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
+
+    VkBuffer readback = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    if (!check(vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &readback, &allocation,
+                               nullptr),
+               "vmaCreateBuffer"))
+        return false;
+
+    const VkImage image = found->second.image;
+    const bool ok =
+        submitOnce([&](VkCommandBuffer commands) {
+            transition(commands, image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {extent.width, extent.height, 1};
+            vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback,
+                                   1, &region);
+
+            transition(commands, image, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }) &&
+        check(vmaCopyAllocationToMemory(m_allocator, allocation, 0, pixels.data(), expected),
+              "vmaCopyAllocationToMemory");
+    vmaDestroyBuffer(m_allocator, readback, allocation);
+    return ok;
+}
+
 TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const bool array = desc.type == TextureType::Texture2DArray;
     const size_t expected =
         static_cast<size_t>(desc.width) * desc.height * desc.layers * kBytesPerPixel;
-    if (expected == 0 || desc.data.size() != expected || (!array && desc.layers != 1)) {
+    const bool empty = desc.renderTarget && desc.data.empty();
+    if (expected == 0 || (!empty && desc.data.size() != expected) || (!array && desc.layers != 1) ||
+        (desc.renderTarget && array)) {
         logging::error("vk", "texture size, layers and data do not match");
         return {};
     }
@@ -97,11 +150,15 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (desc.renderTarget)
+        imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
     VmaAllocationCreateInfo imageAllocation{};
     imageAllocation.usage = VMA_MEMORY_USAGE_AUTO;
 
     Texture texture;
+    texture.extent = {desc.width, desc.height};
+    texture.renderTarget = desc.renderTarget;
     if (!check(vmaCreateImage(m_allocator, &imageInfo, &imageAllocation, &texture.image,
                               &texture.allocation, nullptr),
                "vmaCreateImage"))
@@ -116,15 +173,18 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     stagingAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
     stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
 
+    const std::vector<std::byte> zeros(empty ? expected : 0);
+    const std::span<const std::byte> source = empty ? std::span(zeros) : desc.data;
+
     VkBuffer staging = VK_NULL_HANDLE;
     VmaAllocation stagingAllocation = VK_NULL_HANDLE;
-    bool ok = check(vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocationInfo, &staging,
-                                    &stagingAllocation, nullptr),
-                    "vmaCreateBuffer") &&
-              check(vmaCopyMemoryToAllocation(m_allocator, desc.data.data(), stagingAllocation, 0,
-                                              expected),
-                    "vmaCopyMemoryToAllocation") &&
-              uploadTexture(texture.image, staging, desc);
+    bool ok =
+        check(vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocationInfo, &staging,
+                              &stagingAllocation, nullptr),
+              "vmaCreateBuffer") &&
+        check(vmaCopyMemoryToAllocation(m_allocator, source.data(), stagingAllocation, 0, expected),
+              "vmaCopyMemoryToAllocation") &&
+        uploadTexture(texture.image, staging, desc);
     vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
 
     if (ok) {

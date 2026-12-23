@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 
 namespace stratus {
@@ -19,6 +20,7 @@ enum class ShaderStage {
 };
 
 enum class WindowSystem {
+    None,
     Win32,
     Xlib,
     Wayland,
@@ -27,7 +29,7 @@ enum class WindowSystem {
 };
 
 struct NativeWindow {
-    WindowSystem system = WindowSystem::Win32;
+    WindowSystem system = WindowSystem::None;
     void* display = nullptr;
     void* window = nullptr;
 };
@@ -107,6 +109,7 @@ struct TextureDesc {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t layers = 1;
+    bool renderTarget = false;
     std::span<const std::byte> data;
 };
 
@@ -124,13 +127,20 @@ struct ShaderDesc {
 struct PipelineDesc {
     ShaderHandle vertex;
     ShaderHandle fragment;
+    std::optional<TextureFormat> colorFormat;
+};
+
+struct RenderPassDesc {
+    TextureHandle target;
+    bool clear = true;
+    Color clearColor;
 };
 
 class CommandList {
 public:
     virtual ~CommandList() = default;
 
-    virtual void beginRenderPass(const Color& clear) = 0;
+    virtual void beginRenderPass(const RenderPassDesc& desc) = 0;
     virtual void endRenderPass() = 0;
     virtual void setPipeline(PipelineHandle pipeline) = 0;
     virtual void setTexture(uint32_t slot, TextureHandle texture) = 0;
@@ -159,6 +169,7 @@ public:
     virtual void resize(uint32_t width, uint32_t height) = 0;
     virtual CommandList* beginFrame() = 0;
     virtual void endFrame() = 0;
+    virtual bool readTexture(TextureHandle texture, std::span<std::byte> pixels) = 0;
     virtual void waitIdle() = 0;
 
     virtual const char* adapterName() const = 0;

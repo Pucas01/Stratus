@@ -4,6 +4,7 @@
 namespace stratus::opengl {
 
 void OpenGLDevice::resize(uint32_t width, uint32_t height) {
+    if (m_headless) return;
     m_width = width;
     m_height = height;
     m_backbufferDirty = true;
@@ -28,9 +29,14 @@ bool OpenGLDevice::resizeBackbuffer() {
 }
 
 CommandList* OpenGLDevice::beginFrame() {
-    if (m_width == 0 || m_height == 0 || !m_context->makeCurrent()) return nullptr;
-    if (m_backbufferDirty && !resizeBackbuffer()) return nullptr;
+    if (!m_context->makeCurrent()) return nullptr;
+    if (!m_headless) {
+        if (m_width == 0 || m_height == 0) return nullptr;
+        if (m_backbufferDirty && !resizeBackbuffer()) return nullptr;
+    }
 
+    m_recording = true;
+    m_target = 0;
     m_pipeline = 0;
     m_boundTextures.fill(0);
     m_boundSamplers.fill(0);
@@ -38,17 +44,50 @@ CommandList* OpenGLDevice::beginFrame() {
     return this;
 }
 
-void OpenGLDevice::beginRenderPass(const Color& clear) {
-    const std::array<GLfloat, 4> color{clear.r, clear.g, clear.b, clear.a};
-    m_gl.BindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
-    m_gl.Viewport(0, 0, static_cast<GLsizei>(m_width), static_cast<GLsizei>(m_height));
-    m_gl.ClearBufferfv(GL_COLOR, 0, color.data());
+void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
+    GLuint framebuffer = m_framebuffer;
+    uint32_t width = m_width;
+    uint32_t height = m_height;
+    m_target = 0;
+
+    const auto found = m_textures.find(desc.target.id);
+    if (found != m_textures.end() && found->second.framebuffer) {
+        m_target = desc.target.id;
+        framebuffer = found->second.framebuffer;
+        width = found->second.width;
+        height = found->second.height;
+    } else if (m_headless) {
+        logging::error("gl", "a headless render pass needs a render target");
+        return;
+    } else if (desc.target) {
+        logging::error("gl", "render pass target is not a render target, using the window");
+    }
+    m_inPass = true;
+    m_pipeline = 0;
+
+    m_gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    m_gl.Viewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
+    if (desc.clear) {
+        const Color& clear = desc.clearColor;
+        const std::array<GLfloat, 4> color{clear.r, clear.g, clear.b, clear.a};
+        m_gl.ClearBufferfv(GL_COLOR, 0, color.data());
+    }
 }
 
-void OpenGLDevice::endRenderPass() {}
+void OpenGLDevice::endRenderPass() {
+    m_inPass = false;
+    m_target = 0;
+}
 
 void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
-    if (m_pipelines.contains(pipeline.id)) m_pipeline = pipeline.id;
+    const auto found = m_pipelines.find(pipeline.id);
+    if (found == m_pipelines.end()) return;
+    if (found->second.drawsToTexture != (m_target != 0)) {
+        logging::error("gl", "pipeline color format does not match the render pass");
+        m_pipeline = 0;
+        return;
+    }
+    m_pipeline = pipeline.id;
 }
 
 void OpenGLDevice::setTexture(uint32_t slot, TextureHandle texture) {
@@ -74,7 +113,7 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
     for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit) {
         const SamplerBinding& binding = pipeline.samplers[unit];
         auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
-        if (texture == m_textures.end())
+        if (texture == m_textures.end() || texture->first == m_target)
             texture =
                 m_textures.find(binding.array ? m_defaultTextureArray.id : m_defaultTexture.id);
         auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
@@ -98,7 +137,7 @@ void OpenGLDevice::bindBuffers() {
 void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
     const auto pipeline = m_pipelines.find(m_pipeline);
-    if (pipeline == m_pipelines.end()) return;
+    if (!m_inPass || pipeline == m_pipelines.end()) return;
 
     m_gl.UseProgram(pipeline->second.program);
     bindSamplers(pipeline->second);
@@ -111,6 +150,11 @@ void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t f
 }
 
 void OpenGLDevice::endFrame() {
+    m_recording = false;
+    if (m_headless) {
+        m_gl.Flush();
+        return;
+    }
     const auto width = static_cast<GLint>(m_width);
     const auto height = static_cast<GLint>(m_height);
     m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_framebuffer);

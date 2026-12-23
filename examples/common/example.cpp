@@ -8,34 +8,6 @@
 #include <string>
 
 namespace example {
-namespace {
-
-constexpr int kWindowWidth = 1280;
-constexpr int kWindowHeight = 720;
-constexpr int kIdleDelayMs = 16;
-constexpr float kMsPerSecond = 1000.0f;
-
-struct Options {
-    int frameLimit = 0;
-    bool validation = false;
-    stratus::Backend backend = stratus::Backend::Vulkan;
-};
-
-Options parse(int argc, char** argv) {
-    Options options;
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--validation") == 0)
-            options.validation = true;
-        else if (std::strcmp(argv[i], "--gl") == 0)
-            options.backend = stratus::Backend::OpenGL;
-        else if (std::strcmp(argv[i], "--gles") == 0)
-            options.backend = stratus::Backend::OpenGLES;
-        else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
-            options.frameLimit = std::atoi(argv[++i]);
-    }
-    return options;
-}
-
 stratus::NativeWindow nativeWindow(SDL_Window* window) {
     const SDL_PropertiesID properties = SDL_GetWindowProperties(window);
     const auto pointer = [properties](const char* name) {
@@ -71,6 +43,34 @@ stratus::ShaderHandle loadShader(stratus::Device& device, stratus::ShaderStage s
         device.createShader({stage, {static_cast<const std::byte*>(data), size}, entryPoint});
     SDL_free(data);
     return shader;
+}
+
+namespace {
+
+constexpr int kWindowWidth = 1280;
+constexpr int kWindowHeight = 720;
+constexpr int kIdleDelayMs = 16;
+constexpr float kMsPerSecond = 1000.0f;
+
+struct Options {
+    int frameLimit = 0;
+    bool validation = false;
+    stratus::Backend backend = stratus::Backend::Vulkan;
+};
+
+Options parse(int argc, char** argv) {
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--validation") == 0)
+            options.validation = true;
+        else if (std::strcmp(argv[i], "--gl") == 0)
+            options.backend = stratus::Backend::OpenGL;
+        else if (std::strcmp(argv[i], "--gles") == 0)
+            options.backend = stratus::Backend::OpenGLES;
+        else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
+            options.frameLimit = std::atoi(argv[++i]);
+    }
+    return options;
 }
 
 int loop(SDL_Window* window, const Description& description, const Options& options) {
@@ -115,7 +115,7 @@ int loop(SDL_Window* window, const Description& description, const Options& opti
             SDL_Delay(kIdleDelayMs);
             continue;
         }
-        commands->beginRenderPass(description.background);
+        commands->beginRenderPass({.clearColor = description.background});
         commands->setPipeline(pipeline);
         description.draw(*commands, {static_cast<float>(SDL_GetTicks()) / kMsPerSecond,
                                      static_cast<float>(width), static_cast<float>(height)});

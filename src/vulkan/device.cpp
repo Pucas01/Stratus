@@ -34,9 +34,11 @@ std::unique_ptr<Device> VulkanDevice::create(const DeviceDesc& desc) {
 }
 
 bool VulkanDevice::init(const DeviceDesc& desc) {
+    m_headless = desc.window.system == WindowSystem::None;
     m_platform = platform::createPlatform();
-    const char* platformExtension = m_platform->vulkanSurfaceExtension(desc.window.system);
-    if (!platformExtension || !desc.window.window) {
+    const char* platformExtension =
+        m_headless ? nullptr : m_platform->vulkanSurfaceExtension(desc.window.system);
+    if (!m_headless && (!platformExtension || !desc.window.window)) {
         logging::error("vk", "%s does not support this window system", m_platform->name());
         return false;
     }
@@ -44,10 +46,12 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_vsync = desc.vsync;
 
     vkb::InstanceBuilder instanceBuilder;
-    instanceBuilder.set_engine_name("Stratus")
-        .require_api_version(1, 3, 0)
-        .enable_extension(VK_KHR_SURFACE_EXTENSION_NAME)
-        .enable_extension(platformExtension);
+    instanceBuilder.set_engine_name("Stratus").require_api_version(1, 3, 0);
+    if (m_headless)
+        instanceBuilder.set_headless();
+    else
+        instanceBuilder.enable_extension(VK_KHR_SURFACE_EXTENSION_NAME)
+            .enable_extension(platformExtension);
     if (desc.validation)
         instanceBuilder.request_validation_layers().set_debug_callback(logValidation);
 
@@ -58,19 +62,20 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     }
     m_instance = instance.value();
 
-    m_surface = m_platform->createVulkanSurface(m_instance.instance, desc.window);
-    if (!m_surface) return false;
+    if (!m_headless) {
+        m_surface = m_platform->createVulkanSurface(m_instance.instance, desc.window);
+        if (!m_surface) return false;
+    }
 
     VkPhysicalDeviceVulkan13Features features13{};
     features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
 
-    auto physical = vkb::PhysicalDeviceSelector(m_instance)
-                        .set_surface(m_surface)
-                        .set_minimum_version(1, 3)
-                        .set_required_features_13(features13)
-                        .select();
+    vkb::PhysicalDeviceSelector selector(m_instance);
+    selector.set_minimum_version(1, 3).set_required_features_13(features13);
+    if (!m_headless) selector.set_surface(m_surface);
+    auto physical = selector.select();
     if (!physical) {
         logging::error("vk", "adapter: %s", physical.error().message().c_str());
         return false;
@@ -86,17 +91,23 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_device = device.value();
 
     auto graphicsQueue = m_device.get_queue(vkb::QueueType::graphics);
-    auto presentQueue = m_device.get_queue(vkb::QueueType::present);
-    if (!graphicsQueue || !presentQueue) {
-        logging::error("vk", "no graphics or present queue");
+    if (!graphicsQueue) {
+        logging::error("vk", "no graphics queue");
         return false;
     }
     m_graphicsQueue = graphicsQueue.value();
-    m_presentQueue = presentQueue.value();
+    if (!m_headless) {
+        auto presentQueue = m_device.get_queue(vkb::QueueType::present);
+        if (!presentQueue) {
+            logging::error("vk", "no present queue");
+            return false;
+        }
+        m_presentQueue = presentQueue.value();
+    }
     m_graphicsFamily = m_device.get_queue_index(vkb::QueueType::graphics).value();
 
     return createAllocator() && createLayouts() && createFrames() && createDefaultResources() &&
-           recreateSwapchain();
+           (m_headless || recreateSwapchain());
 }
 
 bool VulkanDevice::createAllocator() {
@@ -155,7 +166,7 @@ VulkanDevice::~VulkanDevice() {
     if (m_device.device) {
         vkDeviceWaitIdle(m_device.device);
         for (auto& [id, pipeline] : m_pipelines)
-            vkDestroyPipeline(m_device.device, pipeline, nullptr);
+            vkDestroyPipeline(m_device.device, pipeline.handle, nullptr);
         for (auto& [id, shader] : m_shaders)
             vkDestroyShaderModule(m_device.device, shader.module, nullptr);
         for (auto& [id, buffer] : m_buffers)
@@ -179,7 +190,7 @@ VulkanDevice::~VulkanDevice() {
             vkDestroyCommandPool(m_device.device, frame.pool, nullptr);
         }
         destroySwapchainViews();
-        vkb::destroy_swapchain(m_swapchain);
+        if (!m_headless) vkb::destroy_swapchain(m_swapchain);
         vkb::destroy_device(m_device);
     }
     if (m_surface) vkb::destroy_surface(m_instance, m_surface);

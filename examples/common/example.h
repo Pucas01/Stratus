@@ -3,6 +3,9 @@
 #include <stratus/stratus.h>
 
 #include <functional>
+#include <string>
+
+struct SDL_Window;
 
 namespace example {
 
@@ -20,6 +23,9 @@ struct Description {
     std::function<void(stratus::CommandList&, const FrameInfo&)> draw;
 };
 
+stratus::NativeWindow nativeWindow(SDL_Window* window);
+stratus::ShaderHandle loadShader(stratus::Device& device, stratus::ShaderStage stage,
+                                 const std::string& file, const char* entryPoint);
 int run(const Description& description, int argc, char** argv);
 
 } // namespace example

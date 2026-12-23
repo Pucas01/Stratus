@@ -34,7 +34,7 @@ std::unique_ptr<IGlContext>
 PlatformWindows::createGlContext([[maybe_unused]] const NativeWindow& window, uint32_t, uint32_t,
                                  [[maybe_unused]] const GlContextDesc& desc) const {
 #if defined(STRATUS_HAS_OPENGL)
-    if (window.system != WindowSystem::Win32) return nullptr;
+    if (window.system != WindowSystem::Win32 && window.system != WindowSystem::None) return nullptr;
     if (desc.es) {
         logging::error("platform", "OpenGL ES is not supported on Windows");
         return nullptr;

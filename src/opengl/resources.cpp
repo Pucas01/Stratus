@@ -43,7 +43,9 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const bool array = desc.type == TextureType::Texture2DArray;
     const size_t expected =
         static_cast<size_t>(desc.width) * desc.height * desc.layers * kBytesPerPixel;
-    if (expected == 0 || desc.data.size() != expected || (!array && desc.layers != 1)) {
+    const bool empty = desc.renderTarget && desc.data.empty();
+    if (expected == 0 || (!empty && desc.data.size() != expected) || (!array && desc.layers != 1) ||
+        (desc.renderTarget && array)) {
         logging::error("gl", "texture size, layers and data do not match");
         return {};
     }
@@ -51,22 +53,55 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const auto height = static_cast<GLsizei>(desc.height);
     const auto layers = static_cast<GLsizei>(desc.layers);
 
-    Texture texture{0, static_cast<GLenum>(array ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D)};
+    const std::vector<std::byte> zeros(empty ? expected : 0);
+    const std::byte* data = empty ? zeros.data() : desc.data.data();
+
+    Texture texture{0, static_cast<GLenum>(array ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D), 0,
+                    desc.width, desc.height};
     m_gl.GenTextures(1, &texture.name);
     m_gl.BindTexture(texture.target, texture.name);
     if (array) {
         m_gl.TexStorage3D(texture.target, 1, GL_RGBA8, width, height, layers);
         m_gl.TexSubImage3D(texture.target, 0, 0, 0, 0, width, height, layers, GL_RGBA,
-                           GL_UNSIGNED_BYTE, desc.data.data());
+                           GL_UNSIGNED_BYTE, data);
     } else {
         m_gl.TexStorage2D(texture.target, 1, GL_RGBA8, width, height);
-        m_gl.TexSubImage2D(texture.target, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
-                           desc.data.data());
+        m_gl.TexSubImage2D(texture.target, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    }
+
+    if (desc.renderTarget) {
+        m_gl.GenFramebuffers(1, &texture.framebuffer);
+        m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
+        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.name,
+                                  0);
+        if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            logging::error("gl", "render target is incomplete");
+            m_gl.DeleteFramebuffers(1, &texture.framebuffer);
+            m_gl.DeleteTextures(1, &texture.name);
+            return {};
+        }
     }
 
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
     return {id};
+}
+
+bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
+    const auto found = m_textures.find(texture.id);
+    if (m_recording || found == m_textures.end() || !found->second.framebuffer) {
+        logging::error("gl", "only render targets can be read, outside a frame");
+        return false;
+    }
+    const Texture& source = found->second;
+    if (pixels.size() != static_cast<size_t>(source.width) * source.height * kBytesPerPixel) {
+        logging::error("gl", "readback buffer size does not match the texture");
+        return false;
+    }
+    m_gl.BindFramebuffer(GL_FRAMEBUFFER, source.framebuffer);
+    m_gl.ReadPixels(0, 0, static_cast<GLsizei>(source.width), static_cast<GLsizei>(source.height),
+                    GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    return true;
 }
 
 SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
@@ -126,7 +161,13 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
         return {};
     }
 
-    Pipeline pipeline{m_gl.CreateProgram(), -1, vertex->second.samplers};
+    if (m_headless && !desc.colorFormat) {
+        logging::error("gl", "a headless pipeline needs a color format");
+        return {};
+    }
+
+    Pipeline pipeline{m_gl.CreateProgram(), -1, vertex->second.samplers,
+                      desc.colorFormat.has_value()};
     for (const SamplerBinding& binding : fragment->second.samplers) {
         const auto same = [&binding](const SamplerBinding& other) {
             return other.name == binding.name;
@@ -172,6 +213,7 @@ void OpenGLDevice::destroy(BufferHandle buffer) {
 void OpenGLDevice::destroy(TextureHandle texture) {
     auto found = m_textures.find(texture.id);
     if (found == m_textures.end()) return;
+    m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
     m_gl.DeleteTextures(1, &found->second.name);
     m_textures.erase(found);
 }

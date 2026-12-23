@@ -79,6 +79,11 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
         return {};
     }
 
+    if (m_headless && !desc.colorFormat) {
+        logging::error("vk", "a headless pipeline needs a color format");
+        return {};
+    }
+
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -131,7 +136,9 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     VkPipelineRenderingCreateInfo rendering{};
     rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &m_swapchain.image_format;
+    const VkFormat colorFormat =
+        desc.colorFormat ? VK_FORMAT_R8G8B8A8_UNORM : m_swapchain.image_format;
+    rendering.pColorAttachmentFormats = &colorFormat;
 
     VkGraphicsPipelineCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -154,7 +161,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
         return {};
 
     const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, pipeline);
+    m_pipelines.emplace(id, Pipeline{pipeline, desc.colorFormat.has_value()});
     return {id};
 }
 
@@ -169,7 +176,7 @@ void VulkanDevice::destroy(PipelineHandle pipeline) {
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     vkDeviceWaitIdle(m_device.device);
-    vkDestroyPipeline(m_device.device, found->second, nullptr);
+    vkDestroyPipeline(m_device.device, found->second.handle, nullptr);
     m_pipelines.erase(found);
 }
 

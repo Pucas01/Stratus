@@ -18,6 +18,14 @@ The examples use Vulkan. Pass `--gl` or `--gles` to use OpenGL 4.3 or OpenGL ES 
 Pass `--validation` to turn on the Vulkan validation layers, if they are installed, or OpenGL debug output.
 
 
+## Tests
+
+```sh
+ctest --test-dir build
+```
+
+It tests it!
+
 ## Code style
 
 - C++ code goes in the `stratus` namespace, with a sub namespace per area such as `stratus::vulkan`.

@@ -6,7 +6,8 @@ if(STRATUS_CLANG_FORMAT)
         "${PROJECT_SOURCE_DIR}/src/*.h"
         "${PROJECT_SOURCE_DIR}/src/*.cpp"
         "${PROJECT_SOURCE_DIR}/examples/*.h"
-        "${PROJECT_SOURCE_DIR}/examples/*.cpp")
+        "${PROJECT_SOURCE_DIR}/examples/*.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/*.cpp")
     add_custom_target(format
         COMMAND "${STRATUS_CLANG_FORMAT}" -i ${STRATUS_FORMAT_FILES}
         VERBATIM)

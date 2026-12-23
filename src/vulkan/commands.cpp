@@ -1,24 +1,51 @@
 #include "device.h"
+#include "stratus/log.h"
 
 namespace stratus::vulkan {
+namespace {
+
+void transitionTarget(VkCommandBuffer commands, VkImage image, VkImageLayout from,
+                      VkImageLayout to) {
+    const bool toAttachment = to == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    constexpr VkPipelineStageFlags2 kShaderStages =
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+
+    VkImageMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    barrier.srcStageMask =
+        toAttachment ? kShaderStages : VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    barrier.srcAccessMask =
+        toAttachment ? VK_ACCESS_2_NONE : VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstStageMask =
+        toAttachment ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : kShaderStages;
+    barrier.dstAccessMask = toAttachment ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT |
+                                               VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                                         : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(commands, &dependency);
+}
+
+} // namespace
 
 CommandList* VulkanDevice::beginFrame() {
-    if (m_requestedExtent.width == 0 || m_requestedExtent.height == 0) return nullptr;
-    if (m_swapchainDirty && (!recreateSwapchain() || m_swapchainDirty)) return nullptr;
+    if (!m_headless) {
+        if (m_requestedExtent.width == 0 || m_requestedExtent.height == 0) return nullptr;
+        if (m_swapchainDirty && (!recreateSwapchain() || m_swapchainDirty)) return nullptr;
+    }
 
     Frame& frame = m_frames[m_frameIndex];
     vkWaitForFences(m_device.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
-
-    VkResult acquired = vkAcquireNextImageKHR(m_device.device, m_swapchain.swapchain, UINT64_MAX,
-                                              frame.imageAcquired, VK_NULL_HANDLE, &m_imageIndex);
-    if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
-        m_swapchainDirty = true;
-        return nullptr;
-    }
-    if (acquired == VK_SUBOPTIMAL_KHR)
-        m_swapchainDirty = true;
-    else if (!check(acquired, "vkAcquireNextImageKHR"))
-        return nullptr;
+    if (!m_headless && !acquireImage(frame)) return nullptr;
 
     vkResetFences(m_device.device, 1, &frame.fence);
     vkResetCommandPool(m_device.device, frame.pool, 0);
@@ -30,8 +57,26 @@ CommandList* VulkanDevice::beginFrame() {
         return nullptr;
 
     m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_recording = true;
+    m_target = 0;
+    m_pipeline = 0;
+    m_pipelineMatchesPass = false;
     resetBindings();
     return this;
+}
+
+bool VulkanDevice::acquireImage(const Frame& frame) {
+    VkResult acquired = vkAcquireNextImageKHR(m_device.device, m_swapchain.swapchain, UINT64_MAX,
+                                              frame.imageAcquired, VK_NULL_HANDLE, &m_imageIndex);
+    if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
+        m_swapchainDirty = true;
+        return false;
+    }
+    if (acquired == VK_SUBOPTIMAL_KHR) {
+        m_swapchainDirty = true;
+        return true;
+    }
+    return check(acquired, "vkAcquireNextImageKHR");
 }
 
 void VulkanDevice::transitionImage(VkImageLayout layout) {
@@ -59,44 +104,83 @@ void VulkanDevice::transitionImage(VkImageLayout layout) {
     m_imageLayout = layout;
 }
 
-void VulkanDevice::beginRenderPass(const Color& clear) {
-    transitionImage(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
+    VkCommandBuffer commands = m_frames[m_frameIndex].commands;
+    VkImageView view = VK_NULL_HANDLE;
+    VkExtent2D extent = m_swapchain.extent;
+    m_target = 0;
+
+    const auto found = m_textures.find(desc.target.id);
+    if (found != m_textures.end() && found->second.renderTarget) {
+        m_target = desc.target.id;
+        view = found->second.view;
+        extent = found->second.extent;
+        transitionTarget(commands, found->second.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    } else if (m_headless) {
+        logging::error("vk", "a headless render pass needs a render target");
+        return;
+    } else {
+        if (desc.target)
+            logging::error("vk", "render pass target is not a render target, using the window");
+        transitionImage(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        view = m_imageViews[m_imageIndex];
+    }
+    m_dirtyGroups[kTextureGroup] = true;
+    m_pipelineMatchesPass = false;
+    m_pipeline = 0;
 
     VkRenderingAttachmentInfo color{};
     color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    color.imageView = m_imageViews[m_imageIndex];
+    color.imageView = view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    color.loadOp = desc.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    color.clearValue.color = {{clear.r, clear.g, clear.b, clear.a}};
+    color.clearValue.color = {
+        {desc.clearColor.r, desc.clearColor.g, desc.clearColor.b, desc.clearColor.a}};
 
     VkRenderingInfo rendering{};
     rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-    rendering.renderArea = {{0, 0}, m_swapchain.extent};
+    rendering.renderArea = {{0, 0}, extent};
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &color;
-
-    VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     vkCmdBeginRendering(commands, &rendering);
+    m_inPass = true;
 
-    const float width = static_cast<float>(m_swapchain.extent.width);
-    const float height = static_cast<float>(m_swapchain.extent.height);
+    const float width = static_cast<float>(extent.width);
+    const float height = static_cast<float>(extent.height);
     const VkViewport viewport{0.0f, height, width, -height, 0.0f, 1.0f};
-    const VkRect2D scissor{{0, 0}, m_swapchain.extent};
+    const VkRect2D scissor{{0, 0}, extent};
     vkCmdSetViewport(commands, 0, 1, &viewport);
     vkCmdSetScissor(commands, 0, 1, &scissor);
 }
 
 void VulkanDevice::endRenderPass() {
-    vkCmdEndRendering(m_frames[m_frameIndex].commands);
+    if (!m_inPass) return;
+    m_inPass = false;
+    VkCommandBuffer commands = m_frames[m_frameIndex].commands;
+    vkCmdEndRendering(commands);
+
+    const auto found = m_textures.find(m_target);
+    if (found != m_textures.end())
+        transitionTarget(commands, found->second.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    m_target = 0;
+    m_dirtyGroups[kTextureGroup] = true;
 }
 
 void VulkanDevice::setPipeline(PipelineHandle pipeline) {
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
+    m_pipeline = pipeline.id;
+    m_pipelineMatchesPass = found->second.drawsToTexture == (m_target != 0);
+    if (!m_pipelineMatchesPass) {
+        logging::error("vk", "pipeline color format does not match the render pass");
+        return;
+    }
     vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      found->second);
+                      found->second.handle);
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
@@ -108,40 +192,12 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
 
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
-    if (!flushBindings()) return;
+    if (!m_inPass || !m_pipeline || !m_pipelineMatchesPass || !flushBindings()) return;
     vkCmdDraw(m_frames[m_frameIndex].commands, vertexCount, instanceCount, firstVertex,
               firstInstance);
 }
 
-void VulkanDevice::endFrame() {
-    Frame& frame = m_frames[m_frameIndex];
-    transitionImage(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    if (!check(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer")) return;
-
-    VkSemaphoreSubmitInfo wait{};
-    wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    wait.semaphore = frame.imageAcquired;
-    wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-
-    VkSemaphoreSubmitInfo signal{};
-    signal.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
-    signal.semaphore = m_renderFinished[m_imageIndex];
-    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-
-    VkCommandBufferSubmitInfo commandInfo{};
-    commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-    commandInfo.commandBuffer = frame.commands;
-
-    VkSubmitInfo2 submit{};
-    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-    submit.waitSemaphoreInfoCount = 1;
-    submit.pWaitSemaphoreInfos = &wait;
-    submit.commandBufferInfoCount = 1;
-    submit.pCommandBufferInfos = &commandInfo;
-    submit.signalSemaphoreInfoCount = 1;
-    submit.pSignalSemaphoreInfos = &signal;
-    if (!check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence), "vkQueueSubmit2")) return;
-
+void VulkanDevice::presentImage() {
     VkPresentInfoKHR present{};
     present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present.waitSemaphoreCount = 1;
@@ -155,6 +211,39 @@ void VulkanDevice::endFrame() {
         m_swapchainDirty = true;
     else
         check(presented, "vkQueuePresentKHR");
+}
+
+void VulkanDevice::endFrame() {
+    Frame& frame = m_frames[m_frameIndex];
+    m_recording = false;
+    if (!m_headless) transitionImage(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    if (!check(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer")) return;
+
+    VkCommandBufferSubmitInfo commandInfo{};
+    commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+    commandInfo.commandBuffer = frame.commands;
+
+    VkSubmitInfo2 submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.commandBufferInfoCount = 1;
+    submit.pCommandBufferInfos = &commandInfo;
+
+    VkSemaphoreSubmitInfo wait{};
+    VkSemaphoreSubmitInfo signal{};
+    if (!m_headless) {
+        wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        wait.semaphore = frame.imageAcquired;
+        wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        signal.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
+        signal.semaphore = m_renderFinished[m_imageIndex];
+        signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        submit.waitSemaphoreInfoCount = 1;
+        submit.pWaitSemaphoreInfos = &wait;
+        submit.signalSemaphoreInfoCount = 1;
+        submit.pSignalSemaphoreInfos = &signal;
+    }
+    if (!check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence), "vkQueueSubmit2")) return;
+    if (!m_headless) presentImage();
 
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
 }

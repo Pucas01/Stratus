@@ -8,6 +8,7 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -47,10 +48,11 @@ public:
     void resize(uint32_t width, uint32_t height) override;
     CommandList* beginFrame() override;
     void endFrame() override;
+    bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }
 
-    void beginRenderPass(const Color& clear) override;
+    void beginRenderPass(const RenderPassDesc& desc) override;
     void endRenderPass() override;
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
@@ -79,6 +81,13 @@ private:
         VkImage image = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        VkExtent2D extent{};
+        bool renderTarget = false;
+    };
+
+    struct Pipeline {
+        VkPipeline handle = VK_NULL_HANDLE;
+        bool drawsToTexture = false;
     };
 
     struct Shader {
@@ -93,6 +102,9 @@ private:
     bool createFrames();
     bool createLayouts();
     bool createDefaultResources();
+    bool acquireImage(const Frame& frame);
+    void presentImage();
+    bool submitOnce(const std::function<void(VkCommandBuffer)>& record);
     bool uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc);
     void resetBindings();
     bool flushBindings();
@@ -106,6 +118,8 @@ private:
     std::unique_ptr<platform::IPlatform> m_platform;
     VkExtent2D m_requestedExtent{};
     bool m_vsync = true;
+    bool m_headless = false;
+    bool m_inPass = false;
     std::string m_adapterName;
 
     vkb::Instance m_instance;
@@ -124,6 +138,10 @@ private:
     uint32_t m_imageIndex = 0;
     VkImageLayout m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool m_swapchainDirty = false;
+    bool m_recording = false;
+    uint32_t m_target = 0;
+    bool m_pipelineMatchesPass = false;
+    uint32_t m_pipeline = 0;
 
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     VmaAllocator m_allocator = VK_NULL_HANDLE;
@@ -140,7 +158,7 @@ private:
     std::unordered_map<uint32_t, VkSampler> m_samplers;
     std::unordered_map<uint32_t, Buffer> m_buffers;
     std::unordered_map<uint32_t, Shader> m_shaders;
-    std::unordered_map<uint32_t, VkPipeline> m_pipelines;
+    std::unordered_map<uint32_t, Pipeline> m_pipelines;
     uint32_t m_nextId = 1;
 };
 

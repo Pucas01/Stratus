@@ -32,10 +32,11 @@ public:
     void resize(uint32_t width, uint32_t height) override;
     CommandList* beginFrame() override;
     void endFrame() override;
+    bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }
 
-    void beginRenderPass(const Color& clear) override;
+    void beginRenderPass(const RenderPassDesc& desc) override;
     void endRenderPass() override;
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
@@ -49,6 +50,9 @@ private:
     struct Texture {
         GLuint name = 0;
         GLenum target = 0;
+        GLuint framebuffer = 0;
+        uint32_t width = 0;
+        uint32_t height = 0;
     };
 
     struct Shader {
@@ -61,6 +65,7 @@ private:
         GLuint program = 0;
         GLint baseInstance = -1;
         std::vector<SamplerBinding> samplers;
+        bool drawsToTexture = false;
     };
 
     OpenGLDevice() = default;
@@ -74,11 +79,15 @@ private:
     std::unique_ptr<platform::IGlContext> m_context;
     Functions m_gl;
     bool m_es = false;
+    bool m_headless = false;
+    bool m_inPass = false;
     std::string m_adapterName;
 
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     bool m_backbufferDirty = true;
+    bool m_recording = false;
+    uint32_t m_target = 0;
     GLuint m_framebuffer = 0;
     GLuint m_colorBuffer = 0;
     GLuint m_vertexArray = 0;

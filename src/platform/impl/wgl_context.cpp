@@ -45,6 +45,7 @@ private:
     bool createContext(const GlContextDesc& desc);
 
     HWND m_window = nullptr;
+    bool m_ownsWindow = false;
     HDC m_deviceContext = nullptr;
     HGLRC m_context = nullptr;
     HMODULE m_library = nullptr;
@@ -94,7 +95,11 @@ bool WglContext::createContext(const GlContextDesc& desc) {
 }
 
 bool WglContext::init(const NativeWindow& window, const GlContextDesc& desc) {
-    m_window = static_cast<HWND>(window.window);
+    m_ownsWindow = window.system == WindowSystem::None;
+    m_window = m_ownsWindow ? CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 1, 1, nullptr,
+                                              nullptr, GetModuleHandleA(nullptr), nullptr)
+                            : static_cast<HWND>(window.window);
+    if (!m_window) return fail("CreateWindow");
     m_deviceContext = GetDC(m_window);
     if (!m_deviceContext) return fail("GetDC");
     m_library = LoadLibraryA("opengl32.dll");
@@ -114,6 +119,7 @@ WglContext::~WglContext() {
         wglDeleteContext(m_context);
     }
     if (m_deviceContext) ReleaseDC(m_window, m_deviceContext);
+    if (m_ownsWindow && m_window) DestroyWindow(m_window);
     if (m_library) FreeLibrary(m_library);
 }
 
