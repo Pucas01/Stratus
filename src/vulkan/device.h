@@ -216,6 +216,7 @@ private:
     uint32_t m_imageIndex = 0;
     VkImageLayout m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::atomic<bool> m_swapchainDirty = false;
+    bool m_compositorRotates = false;
     bool m_recording = false;
     uint32_t m_target = 0;
     std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};

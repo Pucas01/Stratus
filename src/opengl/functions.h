@@ -2,6 +2,9 @@
 
 #if defined(__ANDROID__)
 #include <GLES3/gl32.h>
+#ifndef GL_FRAMEBUFFER_SRGB
+#define GL_FRAMEBUFFER_SRGB 0x8DB9
+#endif
 #define STRATUS_GL_CALL GL_APIENTRY
 #else
 #include <GL/glcorearb.h>

@@ -6,6 +6,9 @@ Needs CMake 3.24, Ninja and a C++20 compiler. The OpenGL backend also needs EGL 
 
 Runtime shader compiling uses [Slang](https://github.com/shader-slang/slang).
 
+> [!NOTE]
+> Slang has no Android release, so the first Android configure builds it from source.
+
 The [Dear ImGui](https://github.com/ocornut/imgui) renderer is a separate library, `stratus::imgui`, built with `-DSTRATUS_IMGUI=ON`.
 
 ```sh

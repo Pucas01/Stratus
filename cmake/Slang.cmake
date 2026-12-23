@@ -4,6 +4,13 @@ set(STRATUS_SLANG_DIR "" CACHE PATH "Use an existing Slang release instead of do
 function(stratus_use_slang target)
     set(slang_dir "${STRATUS_SLANG_DIR}")
     if(NOT slang_dir)
+        set(slang_dir "$ENV{STRATUS_SLANG_DIR}")
+    endif()
+    if(NOT slang_dir AND ANDROID)
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SlangAndroid.cmake")
+        stratus_build_slang_android(slang_dir)
+    endif()
+    if(NOT slang_dir)
         if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM|arm")
             set(slang_package windows-x86_64.zip)
             set(slang_hash fb138ece3d9d67ecd34006a19cd08e60e089e3bbe2fab6949f6ae7f09bada757)
@@ -37,6 +44,14 @@ function(stratus_use_slang target)
     else()
         set_target_properties(stratus_slang PROPERTIES
             IMPORTED_LOCATION "${slang_dir}/lib/libslang-compiler.so")
+    endif()
+    if(ANDROID AND CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+        file(GLOB slang_modules "${slang_dir}/lib/libslang-gl*.so")
+        add_custom_target(stratus_slang_modules
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${slang_modules}
+                    "${CMAKE_LIBRARY_OUTPUT_DIRECTORY}"
+            VERBATIM)
+        add_dependencies(${target} stratus_slang_modules)
     endif()
     target_link_libraries(${target} PRIVATE stratus_slang)
     set(STRATUS_SLANGC "${slang_dir}/bin/slangc" PARENT_SCOPE)

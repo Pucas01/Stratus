@@ -11,7 +11,7 @@ option(STRATUS_IMGUI "Build the Dear ImGui renderer" ${PROJECT_IS_TOP_LEVEL})
 
 option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
 
-if(ANDROID OR APPLE)
+if(APPLE)
     set(slang_default OFF)
 else()
     set(slang_default ON)
@@ -40,6 +40,7 @@ FetchContent_Declare(volk
 FetchContent_MakeAvailable(volk)
 target_link_libraries(volk PUBLIC Vulkan::Headers)
 
+set(VK_BOOTSTRAP_POSITION_INDEPENDENT_CODE ON CACHE BOOL "" FORCE)
 FetchContent_Declare(vk-bootstrap
     GIT_REPOSITORY https://github.com/charles-lunarg/vk-bootstrap
     GIT_TAG v1.4.363

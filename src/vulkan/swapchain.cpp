@@ -46,9 +46,12 @@ bool VulkanDevice::recreateSwapchain() {
         vkDeviceWaitIdle(m_device.device);
     }
 
+    vkb::SwapchainBuilder builder(m_device);
+    const bool identity = capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    if (identity) builder.set_pre_transform_flags(VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
+
     auto swapchain =
-        vkb::SwapchainBuilder(m_device)
-            .set_desired_extent(extent.width, extent.height)
+        builder.set_desired_extent(extent.width, extent.height)
             .add_image_usage_flags(VK_IMAGE_USAGE_TRANSFER_DST_BIT)
             .set_desired_format({VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
             .set_desired_present_mode(m_vsync ? VK_PRESENT_MODE_FIFO_KHR
@@ -76,6 +79,8 @@ bool VulkanDevice::recreateSwapchain() {
             return false;
     }
 
+    m_compositorRotates =
+        identity && capabilities.currentTransform != VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     m_swapchainDirty = false;
     return true;
 }

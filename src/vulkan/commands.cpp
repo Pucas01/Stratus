@@ -121,7 +121,7 @@ bool VulkanDevice::acquireImage(const Frame& frame) {
         return false;
     }
     if (acquired == VK_SUBOPTIMAL_KHR) {
-        m_swapchainDirty = true;
+        if (!m_compositorRotates) m_swapchainDirty = true;
         return true;
     }
     return check(acquired, "vkAcquireNextImageKHR");
@@ -435,8 +435,10 @@ void VulkanDevice::presentImage() {
     present.pImageIndices = &m_imageIndex;
 
     VkResult presented = vkQueuePresentKHR(m_presentQueue, &present);
-    if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR)
+    if (presented == VK_ERROR_OUT_OF_DATE_KHR)
         m_swapchainDirty = true;
+    else if (presented == VK_SUBOPTIMAL_KHR)
+        m_swapchainDirty = !m_compositorRotates || m_swapchainDirty;
     else
         check(presented, "vkQueuePresentKHR");
 }
