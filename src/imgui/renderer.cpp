@@ -1,5 +1,6 @@
 #include "stratus/imgui.h"
 #include "stratus/log.h"
+#include "stratus/shader_compiler.h"
 
 #include <algorithm>
 #include <array>
@@ -9,8 +10,7 @@
 #include <span>
 #include <vector>
 
-#include "imgui_frag.h"
-#include "imgui_vert.h"
+#include "imgui_shader.h"
 
 namespace stratus::imgui {
 namespace {
@@ -23,11 +23,11 @@ struct Constants {
 constexpr IndexType kIndexType =
     sizeof(ImDrawIdx) == sizeof(uint16_t) ? IndexType::Uint16 : IndexType::Uint32;
 
-ShaderHandle loadShader(Device& device, ShaderStage stage, std::span<const unsigned char> bytes,
+ShaderHandle loadShader(Device& device, ShaderCompiler& compiler, ShaderStage stage,
                         const char* entryPoint) {
-    std::vector<uint32_t> words(bytes.size() / sizeof(uint32_t));
-    std::memcpy(words.data(), bytes.data(), words.size() * sizeof(uint32_t));
-    return device.createShader({stage, std::as_bytes(std::span(words)), entryPoint});
+    const std::vector<std::byte> code = compiler.compile({stage, kImGuiShader, entryPoint});
+    if (code.empty()) return {};
+    return device.createShader({stage, code});
 }
 
 std::span<const std::byte> pixelRow(ImTextureData& texture, int x, int y, int width) {
@@ -53,9 +53,9 @@ bool Renderer::init(const RendererDesc& desc) {
     io.BackendFlags |=
         ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_RendererHasTextures;
 
-    const ShaderHandle vertex = loadShader(m_device, ShaderStage::Vertex, kImGuiVertex, "vsMain");
-    const ShaderHandle fragment =
-        loadShader(m_device, ShaderStage::Fragment, kImGuiFragment, "psMain");
+    const std::unique_ptr<ShaderCompiler> compiler = createShaderCompiler();
+    const ShaderHandle vertex = loadShader(m_device, *compiler, ShaderStage::Vertex, "vsMain");
+    const ShaderHandle fragment = loadShader(m_device, *compiler, ShaderStage::Fragment, "psMain");
 
     constexpr std::array<VertexBufferLayout, 1> kBuffers{{{sizeof(ImDrawVert)}}};
     const std::array<VertexAttribute, 3> attributes{{

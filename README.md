@@ -4,7 +4,7 @@
 
 Stratus is a small cross-platform rendering hardware interface.
 
-**Supported platforms:** Linux. and maybe windows if your lucky
+**Supported platforms:** Linux and Windows.
 
 ### Backends
 
