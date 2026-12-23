@@ -114,6 +114,14 @@ enum class StencilOp {
     Invert,
 };
 
+enum class PrimitiveTopology {
+    Triangles,
+    TriangleStrip,
+    Lines,
+    LineStrip,
+    Points,
+};
+
 enum class CullMode {
     None,
     Front,
@@ -157,6 +165,22 @@ struct TextureHandle {
 struct SamplerHandle {
     uint32_t id = 0;
     explicit operator bool() const { return id != 0; }
+};
+
+struct Viewport {
+    float x = 0.0f;
+    float y = 0.0f;
+    float width = 0.0f;
+    float height = 0.0f;
+    float minDepth = 0.0f;
+    float maxDepth = 1.0f;
+};
+
+struct Rect {
+    int32_t x = 0;
+    int32_t y = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
 };
 
 struct BufferSlice {
@@ -257,6 +281,7 @@ struct PipelineDesc {
     StencilState stencil;
     CullMode cull = CullMode::None;
     uint8_t colorWriteMask = kColorAll;
+    PrimitiveTopology topology = PrimitiveTopology::Triangles;
 };
 
 struct RenderPassDesc {
@@ -284,6 +309,8 @@ public:
     virtual void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset = 0) = 0;
     virtual void setConstants(std::span<const std::byte> data) = 0;
     virtual void setStencilReference(uint8_t reference) = 0;
+    virtual void setViewport(const Viewport& viewport) = 0;
+    virtual void setScissor(const Rect& scissor) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
                       uint32_t firstInstance = 0) = 0;
     virtual void drawIndexed(uint32_t indexCount, uint32_t instanceCount = 1,

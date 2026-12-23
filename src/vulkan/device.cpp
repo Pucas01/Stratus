@@ -80,6 +80,9 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         logging::error("vk", "adapter: %s", physical.error().message().c_str());
         return false;
     }
+    VkPhysicalDeviceFeatures optional{};
+    optional.largePoints = VK_TRUE;
+    physical.value().enable_features_if_present(optional);
     m_adapterName = physical.value().name;
     logging::info("vk", "using %s", m_adapterName.c_str());
 

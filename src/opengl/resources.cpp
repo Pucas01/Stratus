@@ -227,7 +227,8 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
                       desc.depth,
                       desc.stencil,
                       desc.cull,
-                      desc.colorWriteMask};
+                      desc.colorWriteMask,
+                      desc.topology};
     for (const SamplerBinding& binding : fragment->second.samplers) {
         const auto same = [&binding](const SamplerBinding& other) {
             return other.name == binding.name;

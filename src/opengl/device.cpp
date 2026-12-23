@@ -50,6 +50,9 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         m_gl.DebugMessageCallback(logMessage, nullptr);
     }
     m_gl.Disable(GL_DITHER);
+#if defined(GL_PROGRAM_POINT_SIZE)
+    if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);
+#endif
     m_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
     m_gl.GenVertexArrays(1, &m_vertexArray);

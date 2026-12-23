@@ -96,6 +96,11 @@ struct Scene {
     stratus::PipelineHandle stencilWrite;
     stratus::PipelineHandle stencilTest;
     stratus::PipelineHandle cull;
+    stratus::PipelineHandle flat;
+    stratus::PipelineHandle strip;
+    stratus::PipelineHandle lines;
+    stratus::PipelineHandle lineStrip;
+    stratus::PipelineHandle points;
     stratus::TextureHandle depthBuffer;
     stratus::BufferHandle meshVertices;
     stratus::BufferHandle meshOffsets;
@@ -145,7 +150,25 @@ stratus::PipelineHandle loadStatePipeline(stratus::Device& device, stratus::Pipe
     return device.createPipeline(desc);
 }
 
+stratus::PipelineHandle loadPointPipeline(stratus::Device& device) {
+    const auto vertex =
+        example::loadShader(device, stratus::ShaderStage::Vertex, "test_point.vert.spv", "vsMain");
+    const auto fragment = example::loadShader(device, stratus::ShaderStage::Fragment,
+                                              "test_point.frag.spv", "psMain");
+    return device.createPipeline({.vertex = vertex,
+                                  .fragment = fragment,
+                                  .colorFormat = stratus::TextureFormat::RGBA8,
+                                  .topology = stratus::PrimitiveTopology::Points});
+}
+
 void createStatePipelines(stratus::Device& device, Scene& scene) {
+    scene.flat = loadStatePipeline(device, {});
+    scene.strip =
+        loadStatePipeline(device, {.topology = stratus::PrimitiveTopology::TriangleStrip});
+    scene.lines = loadStatePipeline(device, {.topology = stratus::PrimitiveTopology::Lines});
+    scene.lineStrip =
+        loadStatePipeline(device, {.topology = stratus::PrimitiveTopology::LineStrip});
+    scene.points = loadPointPipeline(device);
     scene.blend = loadStatePipeline(device, {.blend = {.enabled = true}});
     scene.depth = loadStatePipeline(
         device, {.depthStencil = true,
@@ -188,7 +211,8 @@ bool createScene(stratus::Device& device, Scene& scene) {
     return scene.triangle && scene.layers && scene.blit && scene.vertices && scene.layerTexture &&
            scene.nearest && scene.first && scene.second && scene.mesh && scene.meshVertices &&
            scene.meshOffsets && scene.meshIndices && scene.blend && scene.depth &&
-           scene.stencilWrite && scene.stencilTest && scene.cull && scene.depthBuffer;
+           scene.stencilWrite && scene.stencilTest && scene.cull && scene.depthBuffer &&
+           scene.flat && scene.strip && scene.lines && scene.lineStrip && scene.points;
 }
 
 void drawTriangle(stratus::CommandList& commands, const Scene& scene) {
@@ -291,6 +315,100 @@ void drawWindings(stratus::CommandList& commands) {
         commands.writeTransient(std::as_bytes(std::span(vertices)), stratus::BufferUsage::Vertex);
     commands.setVertexBuffer(0, slice.buffer, slice.offset);
     commands.draw(vertices.size());
+}
+
+template <size_t Count>
+void drawVertices(stratus::CommandList& commands, const std::array<StateVertex, Count>& vertices) {
+    const auto slice =
+        commands.writeTransient(std::as_bytes(std::span(vertices)), stratus::BufferUsage::Vertex);
+    commands.setVertexBuffer(0, slice.buffer, slice.offset);
+    commands.draw(Count);
+}
+
+float rowCenter(uint32_t row) {
+    return 1.0f - (static_cast<float>(row) + 0.5f) * 2.0f / static_cast<float>(kSize);
+}
+
+bool runRasterScenes(stratus::Device& device, const char* backend, const Scene& scene,
+                     std::vector<Image>& images) {
+    bool passed = true;
+    Image image;
+    const stratus::RenderPassDesc cleared{.target = scene.first, .clearColor = {0, 0, 1, 1}};
+    constexpr uint32_t kQuarter = kSize / 4;
+    constexpr uint32_t kHalf = kSize / 2;
+    constexpr uint32_t kThreeQuarters = kSize * 3 / 4;
+
+    passed &=
+        expect(render(
+                   device, scene.first,
+                   [&](stratus::CommandList& commands) {
+                       commands.beginRenderPass(cleared);
+                       commands.setPipeline(scene.flat);
+                       commands.setViewport({.width = kHalf, .height = kHalf});
+                       drawRect(commands, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, kSolidRed);
+                       commands.setViewport({.width = kSize, .height = kSize});
+                       commands.setScissor({0, static_cast<int32_t>(kThreeQuarters), kSize, kSize});
+                       drawRect(commands, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, kSolidGreen);
+                       commands.endRenderPass();
+                   },
+                   image),
+               backend, "viewport scene did not render");
+    passed &= expect(pixelAt(image, kQuarter, kQuarter) == kRed &&
+                         pixelAt(image, kThreeQuarters, kQuarter) == kBlue &&
+                         pixelAt(image, kQuarter, kHalf + 8) == kBlue,
+                     backend, "viewport is wrong");
+    passed &= expect(pixelAt(image, kHalf, kThreeQuarters + 8) == kGreen &&
+                         pixelAt(image, kHalf, kThreeQuarters - 8) == kBlue,
+                     backend, "scissor is wrong");
+    images.push_back(image);
+
+    passed &= expect(
+        render(
+            device, scene.first,
+            [&](stratus::CommandList& commands) {
+                commands.beginRenderPass(cleared);
+                commands.setPipeline(scene.strip);
+                drawVertices(commands,
+                             std::array<StateVertex, 4>{{{{-0.8f, 0.2f, 0.0f}, kSolidRed},
+                                                         {{-0.8f, 0.8f, 0.0f}, kSolidRed},
+                                                         {{-0.2f, 0.2f, 0.0f}, kSolidRed},
+                                                         {{-0.2f, 0.8f, 0.0f}, kSolidRed}}});
+                commands.setPipeline(scene.lines);
+                const float upper = rowCenter(kQuarter);
+                const float lower = rowCenter(kHalf);
+                drawVertices(commands,
+                             std::array<StateVertex, 4>{{{{0.0f, upper, 0.0f}, kSolidGreen},
+                                                         {{0.8f, upper, 0.0f}, kSolidGreen},
+                                                         {{0.0f, lower, 0.0f}, kSolidGreen},
+                                                         {{0.8f, lower, 0.0f}, kSolidGreen}}});
+                commands.setPipeline(scene.lineStrip);
+                const float bottom = rowCenter(kThreeQuarters);
+                drawVertices(commands,
+                             std::array<StateVertex, 3>{{{{-0.8f, bottom, 0.0f}, kSolidRed},
+                                                         {{0.0f, bottom, 0.0f}, kSolidRed},
+                                                         {{0.8f, bottom, 0.0f}, kSolidRed}}});
+                commands.setPipeline(scene.points);
+                commands.draw(1);
+                commands.endRenderPass();
+            },
+            image),
+        backend, "topology scene did not render");
+    passed &= expect(pixelAt(image, kQuarter, kQuarter) == kRed &&
+                         pixelAt(image, kQuarter + 20, kQuarter - 20) == kRed,
+                     backend, "triangle strip is wrong");
+    passed &= expect(pixelAt(image, kThreeQuarters, kQuarter) == kGreen &&
+                         pixelAt(image, kThreeQuarters, kQuarter + 2) == kBlue &&
+                         pixelAt(image, kThreeQuarters, kHalf) == kGreen,
+                     backend, "lines are wrong");
+    passed &= expect(pixelAt(image, kQuarter, kThreeQuarters) == kRed &&
+                         pixelAt(image, kThreeQuarters, kThreeQuarters) == kRed,
+                     backend, "line strip is wrong");
+    passed &= expect(pixelAt(image, kHalf - 3, kHalf + 40) == kWhite &&
+                         pixelAt(image, kHalf + 3, kHalf + 40) == kWhite &&
+                         pixelAt(image, kHalf + 6, kHalf + 40) == kBlue,
+                     backend, "point size is wrong");
+    images.push_back(image);
+    return passed;
 }
 
 bool runStateScenes(stratus::Device& device, const char* backend, const Scene& scene,
@@ -531,6 +649,7 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
     images.push_back(image);
 
     passed &= runStateScenes(device, backend, scene, images);
+    passed &= runRasterScenes(device, backend, scene, images);
 
     device.waitIdle();
     return passed;

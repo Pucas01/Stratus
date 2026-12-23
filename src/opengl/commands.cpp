@@ -3,6 +3,20 @@
 #include "vertex_layout.h"
 
 namespace stratus::opengl {
+namespace {
+
+GLenum drawMode(PrimitiveTopology topology) {
+    switch (topology) {
+        case PrimitiveTopology::Triangles: return GL_TRIANGLES;
+        case PrimitiveTopology::TriangleStrip: return GL_TRIANGLE_STRIP;
+        case PrimitiveTopology::Lines: return GL_LINES;
+        case PrimitiveTopology::LineStrip: return GL_LINE_STRIP;
+        case PrimitiveTopology::Points: return GL_POINTS;
+    }
+    return GL_TRIANGLES;
+}
+
+} // namespace
 
 void OpenGLDevice::resize(uint32_t width, uint32_t height) {
     if (m_headless) return;
@@ -72,7 +86,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     m_pipeline = 0;
 
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    m_gl.Viewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
+    m_gl.Disable(GL_SCISSOR_TEST);
     attachDepthStencil(desc.depthStencil, width, height);
     m_stencilReference = 0;
     m_gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -85,6 +99,22 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
         const std::array<GLfloat, 4> color{clear.r, clear.g, clear.b, clear.a};
         m_gl.ClearBufferfv(GL_COLOR, 0, color.data());
     }
+    setViewport({.width = static_cast<float>(width), .height = static_cast<float>(height)});
+    m_gl.Enable(GL_SCISSOR_TEST);
+    setScissor({0, 0, width, height});
+}
+
+void OpenGLDevice::setViewport(const Viewport& viewport) {
+    if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
+    m_gl.Viewport(static_cast<GLint>(viewport.x), static_cast<GLint>(viewport.y),
+                  static_cast<GLsizei>(viewport.width), static_cast<GLsizei>(viewport.height));
+    m_gl.DepthRangef(viewport.minDepth, viewport.maxDepth);
+}
+
+void OpenGLDevice::setScissor(const Rect& scissor) {
+    if (!m_inPass) return;
+    m_gl.Scissor(scissor.x, scissor.y, static_cast<GLsizei>(scissor.width),
+                 static_cast<GLsizei>(scissor.height));
 }
 
 void OpenGLDevice::endRenderPass() {
@@ -231,8 +261,9 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
 
 void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
-    if (!prepareDraw(firstInstance)) return;
-    m_gl.DrawArraysInstanced(GL_TRIANGLES, static_cast<GLint>(firstVertex),
+    const Pipeline* pipeline = prepareDraw(firstInstance);
+    if (!pipeline) return;
+    m_gl.DrawArraysInstanced(drawMode(pipeline->topology), static_cast<GLint>(firstVertex),
                              static_cast<GLsizei>(vertexCount),
                              static_cast<GLsizei>(instanceCount));
 }
@@ -244,15 +275,17 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
         logging::error("gl", "indexed draw without an index buffer");
         return;
     }
-    if (!prepareDraw(firstInstance)) return;
+    const Pipeline* pipeline = prepareDraw(firstInstance);
+    if (!pipeline) return;
 
     const bool small = m_indexType == IndexType::Uint16;
     const size_t indexSize = small ? sizeof(uint16_t) : sizeof(uint32_t);
     const size_t offset = m_indexBinding.offset + static_cast<size_t>(firstIndex) * indexSize;
     m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->second.name);
     m_gl.DrawElementsInstancedBaseVertex(
-        GL_TRIANGLES, static_cast<GLsizei>(indexCount), small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-        reinterpret_cast<const void*>(offset), static_cast<GLsizei>(instanceCount), vertexOffset);
+        drawMode(pipeline->topology), static_cast<GLsizei>(indexCount),
+        small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, reinterpret_cast<const void*>(offset),
+        static_cast<GLsizei>(instanceCount), vertexOffset);
 }
 
 void OpenGLDevice::endFrame() {
@@ -266,6 +299,7 @@ void OpenGLDevice::endFrame() {
     const auto height = static_cast<GLint>(m_height);
     m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_framebuffer);
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    m_gl.Disable(GL_SCISSOR_TEST);
     m_gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     m_context->swapBuffers();
 }

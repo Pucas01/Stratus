@@ -43,6 +43,7 @@
     X(PFNGLDELETESHADERPROC, DeleteShader)                                                         \
     X(PFNGLDELETETEXTURESPROC, DeleteTextures)                                                     \
     X(PFNGLDELETEVERTEXARRAYSPROC, DeleteVertexArrays)                                             \
+    X(PFNGLDEPTHRANGEFPROC, DepthRangef)                                                           \
     X(PFNGLDISPATCHCOMPUTEPROC, DispatchCompute)                                                   \
     X(PFNGLDEPTHMASKPROC, DepthMask)                                                               \
     X(PFNGLDEPTHFUNCPROC, DepthFunc)                                                               \
@@ -75,6 +76,7 @@
     X(PFNGLPIXELSTOREIPROC, PixelStorei)                                                           \
     X(PFNGLREADPIXELSPROC, ReadPixels)                                                             \
     X(PFNGLRENDERBUFFERSTORAGEPROC, RenderbufferStorage)                                           \
+    X(PFNGLSCISSORPROC, Scissor)                                                                   \
     X(PFNGLSAMPLERPARAMETERIPROC, SamplerParameteri)                                               \
     X(PFNGLSHADERSOURCEPROC, ShaderSource)                                                         \
     X(PFNGLSTENCILOPPROC, StencilOp)                                                               \

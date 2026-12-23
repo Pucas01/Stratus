@@ -1,6 +1,8 @@
 #include "device.h"
 #include "stratus/log.h"
 
+#include <algorithm>
+
 namespace stratus::vulkan {
 namespace {
 
@@ -199,12 +201,32 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
     vkCmdSetStencilReference(commands, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
     m_inPass = true;
 
-    const float width = static_cast<float>(extent.width);
-    const float height = static_cast<float>(extent.height);
-    const VkViewport viewport{0.0f, height, width, -height, 0.0f, 1.0f};
-    const VkRect2D scissor{{0, 0}, extent};
-    vkCmdSetViewport(commands, 0, 1, &viewport);
-    vkCmdSetScissor(commands, 0, 1, &scissor);
+    m_passExtent = extent;
+    setViewport(
+        {.width = static_cast<float>(extent.width), .height = static_cast<float>(extent.height)});
+    setScissor({0, 0, extent.width, extent.height});
+}
+
+void VulkanDevice::setViewport(const Viewport& viewport) {
+    if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
+    const VkViewport flipped{viewport.x,        viewport.y + viewport.height,
+                             viewport.width,    -viewport.height,
+                             viewport.minDepth, viewport.maxDepth};
+    vkCmdSetViewport(m_frames[m_frameIndex].commands, 0, 1, &flipped);
+}
+
+void VulkanDevice::setScissor(const Rect& scissor) {
+    if (!m_inPass) return;
+    const auto clamp = [](int64_t value, uint32_t limit) {
+        return static_cast<int32_t>(std::clamp<int64_t>(value, 0, limit));
+    };
+    const int32_t left = clamp(scissor.x, m_passExtent.width);
+    const int32_t top = clamp(scissor.y, m_passExtent.height);
+    const int32_t right = clamp(int64_t{scissor.x} + scissor.width, m_passExtent.width);
+    const int32_t bottom = clamp(int64_t{scissor.y} + scissor.height, m_passExtent.height);
+    const VkRect2D clamped{
+        {left, top}, {static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)}};
+    vkCmdSetScissor(m_frames[m_frameIndex].commands, 0, 1, &clamped);
 }
 
 void VulkanDevice::endRenderPass() {

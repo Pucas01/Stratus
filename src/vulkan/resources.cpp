@@ -34,6 +34,11 @@ constexpr std::array<VkStencilOp, 6> kStencilOps{VK_STENCIL_OP_KEEP,
                                                  VK_STENCIL_OP_DECREMENT_AND_CLAMP,
                                                  VK_STENCIL_OP_INVERT};
 
+constexpr std::array<VkPrimitiveTopology, 5> kTopologies{
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+    VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+    VK_PRIMITIVE_TOPOLOGY_POINT_LIST};
+
 constexpr std::array<VkCullModeFlags, 3> kCullModes{VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
                                                     VK_CULL_MODE_BACK_BIT};
 
@@ -207,7 +212,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
     inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    inputAssembly.topology = lookup(kTopologies, desc.topology);
 
     VkPipelineViewportStateCreateInfo viewport{};
     viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
