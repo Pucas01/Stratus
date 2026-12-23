@@ -13,6 +13,7 @@ public:
     virtual ~IGlContext() = default;
 
     virtual bool makeCurrent() = 0;
+    virtual void releaseCurrent() = 0;
     virtual void* procAddress(const char* name) const = 0;
     virtual void resize(int width, int height) = 0;
     virtual void swapBuffers() = 0;

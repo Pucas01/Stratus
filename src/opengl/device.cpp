@@ -43,6 +43,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     m_context = platform->createGlContext(desc.window, desc.width, desc.height,
                                           {m_es, desc.validation, desc.vsync});
     if (!m_context || !loadFunctions(*m_context, m_gl)) return false;
+    const Scope scope(*this);
 
     const auto* renderer = reinterpret_cast<const char*>(m_gl.GetString(GL_RENDERER));
     const auto* version = reinterpret_cast<const char*>(m_gl.GetString(GL_VERSION));
@@ -79,6 +80,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
 }
 
 OpenGLDevice::~OpenGLDevice() {
+    if (m_recording) release();
     if (!m_context || !m_gl.Viewport || !m_context->makeCurrent()) return;
     for (auto& [id, pipeline] : m_pipelines)
         m_gl.DeleteProgram(pipeline.program);
@@ -103,7 +105,18 @@ OpenGLDevice::~OpenGLDevice() {
 }
 
 void OpenGLDevice::waitIdle() {
+    const Scope scope(*this);
     m_gl.Finish();
+}
+
+void OpenGLDevice::acquire() {
+    m_mutex.lock();
+    if (m_contextDepth++ == 0) m_context->makeCurrent();
+}
+
+void OpenGLDevice::release() {
+    if (--m_contextDepth == 0) m_context->releaseCurrent();
+    m_mutex.unlock();
 }
 
 void OpenGLDevice::queryExtensions() {

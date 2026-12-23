@@ -21,6 +21,7 @@ GLenum drawMode(PrimitiveTopology topology) {
 } // namespace
 
 void OpenGLDevice::resize(uint32_t width, uint32_t height) {
+    const std::lock_guard lock(m_mutex);
     if (m_headless) return;
     m_width = width;
     m_height = height;
@@ -46,10 +47,16 @@ bool OpenGLDevice::resizeBackbuffer() {
 }
 
 CommandList* OpenGLDevice::beginFrame() {
-    if (!m_context->makeCurrent()) return nullptr;
-    if (!m_headless) {
-        if (m_width == 0 || m_height == 0) return nullptr;
-        if (m_backbufferDirty && !resizeBackbuffer()) return nullptr;
+    acquire();
+    if (m_recording) {
+        logging::error("gl", "a frame is already being recorded");
+        release();
+        return nullptr;
+    }
+    if (!m_headless &&
+        (m_width == 0 || m_height == 0 || (m_backbufferDirty && !resizeBackbuffer()))) {
+        release();
+        return nullptr;
     }
 
     m_recording = true;
@@ -70,6 +77,7 @@ CommandList* OpenGLDevice::beginFrame() {
 }
 
 void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
+    const Scope scope(*this);
     GLuint framebuffer = m_framebuffer;
     uint32_t width = m_width;
     uint32_t height = m_height;
@@ -164,6 +172,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
 }
 
 bool OpenGLDevice::generateMipmaps(TextureHandle texture) {
+    const Scope scope(*this);
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end()) {
         logging::error("gl", "mipmaps are generated inside a frame, outside a pass");
@@ -181,6 +190,7 @@ bool OpenGLDevice::generateMipmaps(TextureHandle texture) {
 }
 
 bool OpenGLDevice::blit(const BlitDesc& desc) {
+    const Scope scope(*this);
     const auto source = m_textures.find(desc.source.id);
     const auto target = m_textures.find(desc.target.id);
     const bool window = !desc.target;
@@ -233,6 +243,7 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
 }
 
 void OpenGLDevice::setViewport(const Viewport& viewport) {
+    const Scope scope(*this);
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     m_gl.Viewport(static_cast<GLint>(viewport.x), static_cast<GLint>(viewport.y),
                   static_cast<GLsizei>(viewport.width), static_cast<GLsizei>(viewport.height));
@@ -240,12 +251,14 @@ void OpenGLDevice::setViewport(const Viewport& viewport) {
 }
 
 void OpenGLDevice::setScissor(const Rect& scissor) {
+    const Scope scope(*this);
     if (!m_inPass) return;
     m_gl.Scissor(scissor.x, scissor.y, static_cast<GLsizei>(scissor.width),
                  static_cast<GLsizei>(scissor.height));
 }
 
 void OpenGLDevice::endRenderPass() {
+    const Scope scope(*this);
     m_inPass = false;
     if (!m_es) m_gl.Disable(GL_FRAMEBUFFER_SRGB);
     m_target = 0;
@@ -254,6 +267,7 @@ void OpenGLDevice::endRenderPass() {
 }
 
 void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
+    const Scope scope(*this);
     const auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     if (!(found->second.layout == m_passLayout)) {
@@ -265,14 +279,17 @@ void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
 }
 
 void OpenGLDevice::setTexture(uint32_t slot, TextureHandle texture) {
+    const Scope scope(*this);
     if (slot < kMaxTextureSlots) m_boundTextures[slot] = texture.id;
 }
 
 void OpenGLDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
+    const Scope scope(*this);
     if (slot < kMaxSamplerSlots) m_boundSamplers[slot] = sampler.id;
 }
 
 void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    const Scope scope(*this);
     if (slot >= kMaxBufferSlots) return;
     const auto found = m_buffers.find(buffer.id);
     if (offset % kStorageOffsetAlignment != 0 ||
@@ -285,6 +302,7 @@ void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
 }
 
 void OpenGLDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    const Scope scope(*this);
     if (slot >= kMaxUniformSlots) return;
     const auto found = m_buffers.find(buffer.id);
     if (offset % kUniformOffsetAlignment != 0 ||
@@ -297,6 +315,7 @@ void OpenGLDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t
 }
 
 void OpenGLDevice::setConstants(std::span<const std::byte> data) {
+    const Scope scope(*this);
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
     m_gl.BindBuffer(GL_UNIFORM_BUFFER, m_constantBuffer);
@@ -354,6 +373,7 @@ void OpenGLDevice::bindBuffers() {
 }
 
 void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    const Scope scope(*this);
     if (slot >= kMaxVertexBuffers) return;
     const auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
@@ -365,6 +385,7 @@ void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t 
 }
 
 void OpenGLDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
+    const Scope scope(*this);
     const auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.usage != BufferUsage::Index) {
         logging::error("gl", "that buffer is not an index buffer");
@@ -419,6 +440,7 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
 
 void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
+    const Scope scope(*this);
     const Pipeline* pipeline = prepareDraw(firstInstance);
     if (!pipeline) return;
     m_gl.DrawArraysInstanced(drawMode(pipeline->topology), static_cast<GLint>(firstVertex),
@@ -428,6 +450,7 @@ void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t f
 
 void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                                int32_t vertexOffset, uint32_t firstInstance) {
+    const Scope scope(*this);
     const auto indices = m_buffers.find(m_indexBinding.buffer);
     if (indices == m_buffers.end()) {
         logging::error("gl", "indexed draw without an index buffer");
@@ -447,10 +470,13 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
 }
 
 void OpenGLDevice::endFrame() {
+    const Scope scope(*this);
+    if (!m_recording) return;
     m_recording = false;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
     if (m_headless) {
         m_gl.Flush();
+        release();
         return;
     }
     const auto width = static_cast<GLint>(m_width);
@@ -460,6 +486,7 @@ void OpenGLDevice::endFrame() {
     m_gl.Disable(GL_SCISSOR_TEST);
     m_gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     m_context->swapBuffers();
+    release();
 }
 
 } // namespace stratus::opengl

@@ -4,14 +4,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -811,6 +814,82 @@ void testReadback(Context& context) {
     context.device.destroy(depth);
 }
 
+void testThreads(Context& context) {
+    constexpr std::array<uint32_t, 4> kColors{kPackedRed, kPackedGreen, kPackedBlue, kPackedWhite};
+    constexpr std::array<Pixel, 4> kExpected{kRed, kGreen, kBlue, kWhite};
+    constexpr int kRounds = 16;
+    constexpr size_t kSide = 16;
+    const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                            "test_sample.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(context.device, stratus::ShaderStage::Fragment,
+                                              "test_sample.frag.spv", "psMain");
+
+    std::mutex mutex;
+    std::vector<std::pair<stratus::TextureHandle, size_t>> made;
+    std::atomic<bool> failed = false;
+    std::vector<std::thread> workers;
+    for (size_t color = 0; color < kColors.size(); ++color) {
+        workers.emplace_back([&, color] {
+            const std::vector<uint32_t> texels(kSide * kSide, kColors[color]);
+            for (int round = 0; round < kRounds; ++round) {
+                const auto texture =
+                    context.device.createTexture({.width = kSide,
+                                                  .height = kSide,
+                                                  .data = std::as_bytes(std::span(texels)),
+                                                  .mipLevels = stratus::kFullMipChain,
+                                                  .generateMipmaps = true});
+                const auto buffer = context.device.createBuffer({std::as_bytes(std::span(texels))});
+                const auto sampler = context.device.createSampler({});
+                const auto pipeline = context.device.createPipeline(
+                    {vertex, fragment, stratus::TextureFormat::RGBA8});
+                if (!texture || !buffer || !sampler || !pipeline) failed = true;
+                context.device.destroy(buffer);
+                context.device.destroy(sampler);
+                context.device.destroy(pipeline);
+                const std::lock_guard lock(mutex);
+                made.emplace_back(texture, color);
+            }
+        });
+    }
+
+    size_t checked = 0;
+    bool correct = true;
+    while (checked < kColors.size() * kRounds) {
+        std::pair<stratus::TextureHandle, size_t> next;
+        {
+            const std::lock_guard lock(mutex);
+            if (!made.empty()) {
+                next = made.back();
+                made.pop_back();
+            }
+        }
+        if (!next.first) {
+            if (failed) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        correct &= matches(sample(context, next.first, context.nearest, {0.0f, 1.0f}),
+                           kExpected[next.second]);
+        context.device.destroy(next.first);
+        ++checked;
+    }
+    for (std::thread& worker : workers)
+        worker.join();
+    context.expect(!failed, "a thread could not create resources");
+    context.expect(correct, "a texture from another thread is wrong");
+    context.device.destroy(vertex);
+    context.device.destroy(fragment);
+
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    bool twice = true;
+    if (context.device.beginFrame()) {
+        twice = context.device.beginFrame() != nullptr;
+        context.device.endFrame();
+    }
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    context.expect(!twice, "a second frame was started inside a frame");
+}
+
 void testRejected(Context& context) {
     stratus::logging::setMinLevel(stratus::LogLevel::Off);
     Image pixel;
@@ -870,6 +949,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testBlit(context);
     testReadback(context);
     testDestroyInFlight(context);
+    testThreads(context);
     testRejected(context);
     device->waitIdle();
     return context.passed;

@@ -4,6 +4,7 @@
 namespace stratus::vulkan {
 
 void VulkanDevice::resize(uint32_t width, uint32_t height) {
+    const std::lock_guard lock(m_mutex);
     if (m_headless) return;
     m_requestedExtent = {width, height};
     m_swapchainDirty = true;
@@ -33,7 +34,10 @@ bool VulkanDevice::recreateSwapchain() {
         return true;
     }
 
-    vkDeviceWaitIdle(m_device.device);
+    {
+        const std::lock_guard queue(m_queueMutex);
+        vkDeviceWaitIdle(m_device.device);
+    }
 
     auto swapchain =
         vkb::SwapchainBuilder(m_device)

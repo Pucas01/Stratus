@@ -157,6 +157,11 @@ bool VulkanDevice::createFrames() {
     uploadInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     uploadInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     uploadInfo.queueFamilyIndex = m_graphicsFamily;
+    VkFenceCreateInfo uploadFence{};
+    uploadFence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    if (!check(vkCreateFence(m_device.device, &uploadFence, nullptr, &m_uploadFence),
+               "vkCreateFence"))
+        return false;
     if (!check(vkCreateCommandPool(m_device.device, &uploadInfo, nullptr, &m_uploadPool),
                "vkCreateCommandPool"))
         return false;
@@ -219,6 +224,7 @@ VulkanDevice::~VulkanDevice() {
         for (VkDescriptorSetLayout layout : m_setLayouts)
             vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
         vkDestroyCommandPool(m_device.device, m_uploadPool, nullptr);
+        vkDestroyFence(m_device.device, m_uploadFence, nullptr);
         if (m_allocator) vmaDestroyAllocator(m_allocator);
         for (Frame& frame : m_frames) {
             for (VkDescriptorPool pool : frame.descriptorPools)
@@ -236,7 +242,11 @@ VulkanDevice::~VulkanDevice() {
 }
 
 void VulkanDevice::waitIdle() {
-    vkDeviceWaitIdle(m_device.device);
+    const std::lock_guard lock(m_mutex);
+    {
+        const std::lock_guard queue(m_queueMutex);
+        vkDeviceWaitIdle(m_device.device);
+    }
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
         if (!m_recording || frame != m_frameIndex) releaseRetired(frame);
 }

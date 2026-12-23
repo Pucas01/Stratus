@@ -36,6 +36,7 @@ public:
     bool init(const NativeWindow& window, const GlContextDesc& desc);
 
     bool makeCurrent() override;
+    void releaseCurrent() override;
     void* procAddress(const char* name) const override;
     void resize(int width, int height) override;
     void swapBuffers() override;
@@ -125,6 +126,10 @@ WglContext::~WglContext() {
 
 bool WglContext::makeCurrent() {
     return wglMakeCurrent(m_deviceContext, m_context) || fail("wglMakeCurrent");
+}
+
+void WglContext::releaseCurrent() {
+    if (!wglMakeCurrent(nullptr, nullptr)) fail("wglMakeCurrent");
 }
 
 void* WglContext::procAddress(const char* name) const {

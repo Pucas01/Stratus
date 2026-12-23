@@ -99,6 +99,7 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
 }
 
 BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
+    const std::lock_guard lock(m_mutex);
     if (desc.data.empty()) {
         logging::error("vk", "buffer is empty");
         return {};
@@ -115,6 +116,7 @@ BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
 }
 
 BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
+    const std::lock_guard lock(m_mutex);
     if (!m_recording || data.empty()) {
         logging::error("vk", "transient data needs a frame and at least one byte");
         return {};
@@ -131,6 +133,7 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
 }
 
 void VulkanDevice::destroy(BufferHandle buffer) {
+    const std::lock_guard lock(m_mutex);
     auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.transient) return;
     retire([this, gone = found->second] {
@@ -140,6 +143,7 @@ void VulkanDevice::destroy(BufferHandle buffer) {
 }
 
 ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
+    const std::lock_guard lock(m_mutex);
     if (desc.code.empty() || desc.code.size() % sizeof(uint32_t) != 0) {
         logging::error("vk", "shader code is not SPIR-V");
         return {};
@@ -163,6 +167,8 @@ ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
 }
 
 PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
+    const std::shared_lock shaders(m_shaderMutex);
+    std::unique_lock lock(m_mutex);
     auto vertex = m_shaders.find(desc.vertex.id);
     auto fragment = m_shaders.find(desc.fragment.id);
     if (vertex == m_shaders.end() || fragment == m_shaders.end() ||
@@ -208,6 +214,9 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     for (const VertexAttribute& attribute : desc.attributes)
         attributes.push_back({attribute.location, attribute.buffer, vertexFormat(attribute.format),
                               attribute.offset});
+
+    const VkFormat windowFormat = m_swapchain.image_format;
+    lock.unlock();
 
     VkPipelineVertexInputStateCreateInfo vertexInput{};
     vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -286,8 +295,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
     std::array<VkFormat, kMaxColorTargets> colorFormats{};
     for (uint32_t i = 0; i < layout.colorCount; ++i)
-        colorFormats[i] =
-            layout.window ? m_swapchain.image_format : textureFormat(layout.colors[i]);
+        colorFormats[i] = layout.window ? windowFormat : textureFormat(layout.colors[i]);
     rendering.colorAttachmentCount = layout.colorCount;
     rendering.pColorAttachmentFormats = colorFormats.data();
     if (layout.hasDepth) {
@@ -317,12 +325,15 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
                "vkCreateGraphicsPipelines"))
         return {};
 
+    lock.lock();
     const uint32_t id = m_nextId++;
     m_pipelines.emplace(id, Pipeline{pipeline, layout, vertexSlots(desc)});
     return {id};
 }
 
 void VulkanDevice::destroy(ShaderHandle shader) {
+    const std::unique_lock shaders(m_shaderMutex);
+    const std::lock_guard lock(m_mutex);
     auto found = m_shaders.find(shader.id);
     if (found == m_shaders.end()) return;
     vkDestroyShaderModule(m_device.device, found->second.module, nullptr);
@@ -330,6 +341,7 @@ void VulkanDevice::destroy(ShaderHandle shader) {
 }
 
 void VulkanDevice::destroy(PipelineHandle pipeline) {
+    const std::lock_guard lock(m_mutex);
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     retire(

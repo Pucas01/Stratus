@@ -10,7 +10,10 @@
 #include <vulkan/vulkan.h>
 
 #include <array>
+#include <atomic>
 #include <functional>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -169,6 +172,11 @@ private:
     void destroySwapchainViews();
     void transitionImage(VkImageLayout layout);
 
+    std::recursive_mutex m_mutex;
+    std::shared_mutex m_shaderMutex;
+    std::mutex m_uploadMutex;
+    std::mutex m_queueMutex;
+    VkFence m_uploadFence = VK_NULL_HANDLE;
     std::unique_ptr<platform::IPlatform> m_platform;
     VkExtent2D m_requestedExtent{};
     bool m_vsync = true;
@@ -201,7 +209,7 @@ private:
     std::array<TransientPool, kFramesInFlight> m_staging;
     uint32_t m_imageIndex = 0;
     VkImageLayout m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    bool m_swapchainDirty = false;
+    std::atomic<bool> m_swapchainDirty = false;
     bool m_recording = false;
     uint32_t m_target = 0;
     std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};

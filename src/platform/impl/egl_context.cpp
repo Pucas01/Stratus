@@ -34,6 +34,7 @@ public:
               const GlContextDesc& desc);
 
     bool makeCurrent() override;
+    void releaseCurrent() override;
     void* procAddress(const char* name) const override;
     void resize(int width, int height) override;
     void swapBuffers() override;
@@ -193,6 +194,11 @@ bool EglContext::makeCurrent() {
     if (!eglBindAPI(m_api) || !eglMakeCurrent(m_display, m_surface, m_surface, m_context))
         return fail("eglMakeCurrent");
     return true;
+}
+
+void EglContext::releaseCurrent() {
+    if (!eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+        fail("eglMakeCurrent");
 }
 
 void* EglContext::procAddress(const char* name) const {

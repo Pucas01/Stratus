@@ -90,6 +90,7 @@ void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uin
 }
 
 void OpenGLDevice::setStencilReference(uint8_t reference) {
+    const Scope scope(*this);
     m_stencilReference = reference;
 }
 

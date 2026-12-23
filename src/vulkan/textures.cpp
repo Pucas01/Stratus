@@ -115,6 +115,7 @@ VkFormat VulkanDevice::depthFormatFor(TextureFormat format) const {
 }
 
 bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record) {
+    const std::lock_guard upload(m_uploadMutex);
     VkCommandBufferAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     allocateInfo.commandPool = m_uploadPool;
@@ -140,8 +141,14 @@ bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record
         submit.commandBufferInfoCount = 1;
         submit.pCommandBufferInfos = &commandInfo;
         ok = check(vkEndCommandBuffer(commands), "vkEndCommandBuffer") &&
-             check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, VK_NULL_HANDLE), "vkQueueSubmit2") &&
-             check(vkQueueWaitIdle(m_graphicsQueue), "vkQueueWaitIdle");
+             check(vkResetFences(m_device.device, 1, &m_uploadFence), "vkResetFences");
+        if (ok) {
+            const std::lock_guard queue(m_queueMutex);
+            ok =
+                check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, m_uploadFence), "vkQueueSubmit2");
+        }
+        ok = ok && check(vkWaitForFences(m_device.device, 1, &m_uploadFence, VK_TRUE, UINT64_MAX),
+                         "vkWaitForFences");
     }
     vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &commands);
     return ok;
@@ -264,6 +271,7 @@ bool VulkanDevice::copyReadback(const Readback& readback, std::span<std::byte> p
 }
 
 bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_textures.find(texture.id);
     if (m_recording || found == m_textures.end() || !found->second.renderTarget) {
         logging::error("vk", "only render targets can be read, outside a frame");
@@ -288,6 +296,7 @@ bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
 }
 
 ReadbackHandle VulkanDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end() || !found->second.renderTarget) {
         logging::error("vk", "a readback takes a render target, inside a frame and outside a pass");
@@ -315,6 +324,7 @@ bool VulkanDevice::isComplete(const Readback& readback) const {
 }
 
 ReadbackStatus VulkanDevice::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end() || pixels.size() != found->second.size) {
         logging::error("vk", "unknown readback, or its buffer has the wrong size");
@@ -328,6 +338,7 @@ ReadbackStatus VulkanDevice::collectReadback(ReadbackHandle readback, std::span<
 }
 
 void VulkanDevice::destroy(ReadbackHandle readback) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end()) return;
     retire([this, gone = found->second] {
@@ -390,6 +401,7 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
         return {};
     }
 
+    const std::lock_guard lock(m_mutex);
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
     return {id};
@@ -485,12 +497,14 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
         return {};
     }
 
+    const std::lock_guard lock(m_mutex);
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
     return {id};
 }
 
 bool VulkanDevice::generateMipmaps(TextureHandle texture) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end()) {
         logging::error("vk", "mipmaps are generated inside a frame, outside a pass");
@@ -515,6 +529,7 @@ bool VulkanDevice::generateMipmaps(TextureHandle texture) {
 }
 
 bool VulkanDevice::blit(const BlitDesc& desc) {
+    const std::lock_guard lock(m_mutex);
     const auto source = m_textures.find(desc.source.id);
     const auto target = m_textures.find(desc.target.id);
     const bool window = !desc.target;
@@ -588,6 +603,7 @@ bool VulkanDevice::blit(const BlitDesc& desc) {
 
 bool VulkanDevice::updateTexture(TextureHandle texture, const TextureRegion& region,
                                  std::span<const std::byte> data) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end()) {
         logging::error("vk", "textures are updated inside a frame, outside a render pass");
@@ -627,6 +643,7 @@ bool VulkanDevice::updateTexture(TextureHandle texture, const TextureRegion& reg
 }
 
 SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
+    const std::lock_guard lock(m_mutex);
     const VkFilter filter = desc.filter == Filter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     const VkSamplerAddressMode address = desc.address == AddressMode::Repeat
                                              ? VK_SAMPLER_ADDRESS_MODE_REPEAT
@@ -657,6 +674,7 @@ SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
 }
 
 void VulkanDevice::destroy(TextureHandle texture) {
+    const std::lock_guard lock(m_mutex);
     auto found = m_textures.find(texture.id);
     if (found == m_textures.end()) return;
     retire([this, gone = found->second] {
@@ -668,6 +686,7 @@ void VulkanDevice::destroy(TextureHandle texture) {
 }
 
 void VulkanDevice::destroy(SamplerHandle sampler) {
+    const std::lock_guard lock(m_mutex);
     auto found = m_samplers.find(sampler.id);
     if (found == m_samplers.end()) return;
     retire([this, gone = found->second] { vkDestroySampler(m_device.device, gone, nullptr); });

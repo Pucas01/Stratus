@@ -70,15 +70,24 @@ void transitionDepth(VkCommandBuffer commands, VkImage image, VkImageLayout from
 } // namespace
 
 CommandList* VulkanDevice::beginFrame() {
-    if (!m_headless) {
-        if (m_requestedExtent.width == 0 || m_requestedExtent.height == 0) return nullptr;
-        if (m_swapchainDirty && (!recreateSwapchain() || m_swapchainDirty)) return nullptr;
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_recording) {
+            logging::error("vk", "a frame is already being recorded");
+            return nullptr;
+        }
+        if (!m_headless) {
+            if (m_requestedExtent.width == 0 || m_requestedExtent.height == 0) return nullptr;
+            if (m_swapchainDirty && (!recreateSwapchain() || m_swapchainDirty)) return nullptr;
+        }
     }
 
     Frame& frame = m_frames[m_frameIndex];
     vkWaitForFences(m_device.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
-    releaseRetired(m_frameIndex);
     if (!m_headless && !acquireImage(frame)) return nullptr;
+
+    const std::lock_guard lock(m_mutex);
+    releaseRetired(m_frameIndex);
 
     vkResetFences(m_device.device, 1, &frame.fence);
     vkResetCommandPool(m_device.device, frame.pool, 0);
@@ -149,6 +158,7 @@ void VulkanDevice::transitionImage(VkImageLayout layout) {
 }
 
 void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
+    const std::lock_guard lock(m_mutex);
     VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     VkImageView view = VK_NULL_HANDLE;
     VkExtent2D extent = m_swapchain.extent;
@@ -254,6 +264,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
 }
 
 void VulkanDevice::setViewport(const Viewport& viewport) {
+    const std::lock_guard lock(m_mutex);
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     const VkViewport flipped{viewport.x,        viewport.y + viewport.height,
                              viewport.width,    -viewport.height,
@@ -262,6 +273,7 @@ void VulkanDevice::setViewport(const Viewport& viewport) {
 }
 
 void VulkanDevice::setScissor(const Rect& scissor) {
+    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     const auto clamp = [](int64_t value, uint32_t limit) {
         return static_cast<int32_t>(std::clamp<int64_t>(value, 0, limit));
@@ -276,6 +288,7 @@ void VulkanDevice::setScissor(const Rect& scissor) {
 }
 
 void VulkanDevice::endRenderPass() {
+    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     m_inPass = false;
     VkCommandBuffer commands = m_frames[m_frameIndex].commands;
@@ -322,12 +335,14 @@ VkImageView VulkanDevice::bindDepthStencil(TextureHandle texture, VkExtent2D ext
 }
 
 void VulkanDevice::setStencilReference(uint8_t reference) {
+    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     vkCmdSetStencilReference(m_frames[m_frameIndex].commands, VK_STENCIL_FACE_FRONT_AND_BACK,
                              reference);
 }
 
 void VulkanDevice::setPipeline(PipelineHandle pipeline) {
+    const std::lock_guard lock(m_mutex);
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     m_pipeline = pipeline.id;
@@ -341,6 +356,7 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
+    const std::lock_guard lock(m_mutex);
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
     vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayout, kConstantStages, 0,
@@ -348,6 +364,7 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
 }
 
 void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxVertexBuffers) return;
     const auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
@@ -361,6 +378,7 @@ void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t 
 }
 
 void VulkanDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
+    const std::lock_guard lock(m_mutex);
     const auto found = m_buffers.find(buffer.id);
     m_hasIndexBuffer = found != m_buffers.end() && found->second.usage == BufferUsage::Index;
     if (!m_hasIndexBuffer) {
@@ -389,6 +407,7 @@ bool VulkanDevice::prepareDraw() {
 
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
+    const std::lock_guard lock(m_mutex);
     if (!prepareDraw()) return;
     vkCmdDraw(m_frames[m_frameIndex].commands, vertexCount, instanceCount, firstVertex,
               firstInstance);
@@ -396,6 +415,7 @@ void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t f
 
 void VulkanDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                                int32_t vertexOffset, uint32_t firstInstance) {
+    const std::lock_guard lock(m_mutex);
     if (!m_hasIndexBuffer) {
         logging::error("vk", "indexed draw without an index buffer");
         return;
@@ -422,6 +442,8 @@ void VulkanDevice::presentImage() {
 }
 
 void VulkanDevice::endFrame() {
+    const std::lock_guard lock(m_mutex);
+    if (!m_recording) return;
     Frame& frame = m_frames[m_frameIndex];
     m_recording = false;
     if (!m_headless) transitionImage(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
@@ -451,6 +473,7 @@ void VulkanDevice::endFrame() {
         submit.signalSemaphoreInfoCount = 1;
         submit.pSignalSemaphoreInfos = &signal;
     }
+    const std::lock_guard queue(m_queueMutex);
     if (!check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence), "vkQueueSubmit2")) return;
     if (!m_headless) presentImage();
 

@@ -159,6 +159,7 @@ BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const 
 }
 
 BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
+    const Scope scope(*this);
     if (desc.data.empty()) {
         logging::error("gl", "buffer is empty");
         return {};
@@ -167,6 +168,7 @@ BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
 }
 
 BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
+    const Scope scope(*this);
     if (!m_recording || data.empty()) {
         logging::error("gl", "transient data needs a frame and at least one byte");
         return {};
@@ -183,6 +185,7 @@ BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, Buffer
 }
 
 TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
+    const Scope scope(*this);
     TextureShape shape;
     if (!resolveTexture(desc, "gl", shape)) return {};
     if (isDepth(shape.format)) {
@@ -264,6 +267,7 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
 }
 
 bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
+    const Scope scope(*this);
     const auto found = m_textures.find(texture.id);
     if (m_recording || found == m_textures.end() ||
         (!found->second.framebuffer && !found->second.depth)) {
@@ -296,6 +300,7 @@ bool OpenGLDevice::readColor(const Texture& texture, std::span<std::byte> pixels
 }
 
 ReadbackHandle OpenGLDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
+    const Scope scope(*this);
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end() ||
         (!found->second.framebuffer && !found->second.depth)) {
@@ -340,6 +345,7 @@ ReadbackHandle OpenGLDevice::readback(TextureHandle texture, std::span<const Rec
 }
 
 ReadbackStatus OpenGLDevice::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
+    const Scope scope(*this);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end() || pixels.size() != found->second.size) {
         logging::error("gl", "unknown readback, or its buffer has the wrong size");
@@ -378,6 +384,7 @@ void OpenGLDevice::deleteReadback(const Readback& readback) {
 }
 
 void OpenGLDevice::destroy(ReadbackHandle readback) {
+    const Scope scope(*this);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end()) return;
     deleteReadback(found->second);
@@ -413,6 +420,7 @@ void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& regi
 
 bool OpenGLDevice::updateTexture(TextureHandle texture, const TextureRegion& region,
                                  std::span<const std::byte> data) {
+    const Scope scope(*this);
     const auto found = m_textures.find(texture.id);
     if (!m_recording || m_inPass || found == m_textures.end()) {
         logging::error("gl", "textures are updated inside a frame, outside a render pass");
@@ -441,6 +449,7 @@ bool OpenGLDevice::supportsFormat(TextureFormat format) const {
 }
 
 SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
+    const Scope scope(*this);
     const GLint filter = desc.filter == Filter::Linear ? GL_LINEAR : GL_NEAREST;
     const GLint address = desc.address == AddressMode::Repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE;
 
@@ -464,6 +473,7 @@ SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
 }
 
 ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
+    const Scope scope(*this);
     if (desc.code.empty() || desc.code.size() % sizeof(uint32_t) != 0) {
         logging::error("gl", "shader code is not SPIR-V");
         return {};
@@ -494,6 +504,7 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
 }
 
 PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
+    const Scope scope(*this);
     auto vertex = m_shaders.find(desc.vertex.id);
     auto fragment = m_shaders.find(desc.fragment.id);
     if (vertex == m_shaders.end() || fragment == m_shaders.end() ||
@@ -564,6 +575,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 }
 
 void OpenGLDevice::destroy(BufferHandle buffer) {
+    const Scope scope(*this);
     auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.transient) return;
     m_gl.DeleteBuffers(1, &found->second.name);
@@ -571,6 +583,7 @@ void OpenGLDevice::destroy(BufferHandle buffer) {
 }
 
 void OpenGLDevice::destroy(TextureHandle texture) {
+    const Scope scope(*this);
     auto found = m_textures.find(texture.id);
     if (found == m_textures.end()) return;
     m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
@@ -579,6 +592,7 @@ void OpenGLDevice::destroy(TextureHandle texture) {
 }
 
 void OpenGLDevice::destroy(SamplerHandle sampler) {
+    const Scope scope(*this);
     auto found = m_samplers.find(sampler.id);
     if (found == m_samplers.end()) return;
     m_gl.DeleteSamplers(1, &found->second);
@@ -586,6 +600,7 @@ void OpenGLDevice::destroy(SamplerHandle sampler) {
 }
 
 void OpenGLDevice::destroy(ShaderHandle shader) {
+    const Scope scope(*this);
     auto found = m_shaders.find(shader.id);
     if (found == m_shaders.end()) return;
     m_gl.DeleteShader(found->second.name);
@@ -593,6 +608,7 @@ void OpenGLDevice::destroy(ShaderHandle shader) {
 }
 
 void OpenGLDevice::destroy(PipelineHandle pipeline) {
+    const Scope scope(*this);
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     m_gl.DeleteProgram(found->second.program);

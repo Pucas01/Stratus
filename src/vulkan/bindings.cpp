@@ -76,18 +76,21 @@ void VulkanDevice::resetBindings() {
 }
 
 void VulkanDevice::setTexture(uint32_t slot, TextureHandle texture) {
+    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxTextureSlots || m_boundTextures[slot] == texture.id) return;
     m_boundTextures[slot] = texture.id;
     m_dirtyGroups[kTextureGroup] = true;
 }
 
 void VulkanDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
+    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxSamplerSlots || m_boundSamplers[slot] == sampler.id) return;
     m_boundSamplers[slot] = sampler.id;
     m_dirtyGroups[kSamplerGroup] = true;
 }
 
 void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxBufferSlots) return;
     const auto found = m_buffers.find(buffer.id);
     if (offset % kStorageOffsetAlignment != 0 ||
@@ -102,6 +105,7 @@ void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
 }
 
 void VulkanDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxUniformSlots) return;
     const auto found = m_buffers.find(buffer.id);
     if (offset % kUniformOffsetAlignment != 0 ||

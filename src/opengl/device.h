@@ -9,6 +9,7 @@
 
 #include <array>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -126,7 +127,21 @@ private:
         PrimitiveTopology topology = PrimitiveTopology::Triangles;
     };
 
+    class Scope {
+    public:
+        explicit Scope(OpenGLDevice& device) : m_device(device) { m_device.acquire(); }
+        ~Scope() { m_device.release(); }
+        Scope(const Scope&) = delete;
+        Scope& operator=(const Scope&) = delete;
+
+    private:
+        OpenGLDevice& m_device;
+    };
+
     OpenGLDevice() = default;
+
+    void acquire();
+    void release();
 
     bool init(const DeviceDesc& desc);
     bool createDefaultResources();
@@ -148,6 +163,8 @@ private:
     const Pipeline* prepareDraw(uint32_t firstInstance);
     bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
 
+    std::recursive_mutex m_mutex;
+    uint32_t m_contextDepth = 0;
     std::unique_ptr<platform::IGlContext> m_context;
     Functions m_gl;
     bool m_es = false;
