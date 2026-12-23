@@ -200,6 +200,8 @@ VulkanDevice::~VulkanDevice() {
         vkDeviceWaitIdle(m_device.device);
         for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
             releaseRetired(frame);
+        for (auto& [id, readback] : m_readbacks)
+            vmaDestroyBuffer(m_allocator, readback.buffer, readback.allocation);
         for (auto& [id, pipeline] : m_pipelines)
             vkDestroyPipeline(m_device.device, pipeline.handle, nullptr);
         for (auto& [id, shader] : m_shaders)

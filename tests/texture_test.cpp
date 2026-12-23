@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -661,6 +663,108 @@ void testDestroyInFlight(Context& context) {
     context.device.destroy(fragment);
 }
 
+Image collect(Context& context, stratus::ReadbackHandle readback, size_t size) {
+    constexpr int kAttempts = 2000;
+    Image image(size);
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        switch (context.device.collectReadback(readback, image)) {
+            case stratus::ReadbackStatus::Ready: return image;
+            case stratus::ReadbackStatus::Failed: return {};
+            case stratus::ReadbackStatus::Pending:
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    return {};
+}
+
+void testReadback(Context& context) {
+    constexpr std::array<uint32_t, 4> kQuadrants{kPackedRed, kPackedGreen, kPackedBlue,
+                                                 kPackedWhite};
+    constexpr size_t kBytes = static_cast<size_t>(kSize) * kSize * kBytesPerPixel;
+    Image data;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x)
+            append(data, kQuadrants[(y / kHalf) * 2 + x / kHalf]);
+    const auto source =
+        context.device.createTexture({.width = kSize, .height = kSize, .data = data});
+    const auto target =
+        context.device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
+    const auto depth = context.device.createTexture({.format = stratus::TextureFormat::DepthStencil,
+                                                     .width = kSize,
+                                                     .height = kSize,
+                                                     .renderTarget = true});
+    constexpr std::array<stratus::Rect, 3> kAreas{
+        {{kHalf, 0, 1, 1}, {0, kHalf, 1, 1}, {kHalf - 1, kHalf, 2, 1}}};
+
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+    commands->blit({.source = source, .target = target});
+    commands->beginRenderPass(
+        {.target = context.target, .depthStencil = depth, .clearDepth = 0.25f});
+    commands->endRenderPass();
+    const auto whole = commands->readback(target);
+    const auto areas = commands->readback(target, kAreas);
+    const auto depths = commands->readback(depth, kAreas);
+    const auto cancelled = commands->readback(target);
+    context.expect(whole && areas && depths && cancelled, "could not start a readback");
+    Image early(kBytes);
+    context.expect(context.device.collectReadback(whole, early) == stratus::ReadbackStatus::Pending,
+                   "a readback was ready before its frame ended");
+    context.device.destroy(cancelled);
+    context.device.endFrame();
+
+    context.expect(collect(context, whole, kBytes) == data, "the whole readback is wrong");
+    Image expected;
+    for (const uint32_t color : {kPackedGreen, kPackedBlue, kPackedBlue, kPackedWhite})
+        append(expected, color);
+    context.expect(collect(context, areas, expected.size()) == expected,
+                   "the area readback is wrong");
+    const Image raw = collect(context, depths, expected.size());
+    std::array<float, 4> values{};
+    if (raw.size() == sizeof(values)) std::memcpy(values.data(), raw.data(), sizeof(values));
+    context.expect(
+        std::ranges::all_of(values, [](float value) { return std::abs(value - 0.25f) < 0.001f; }),
+        "the depth readback is wrong");
+
+    for (const auto format : {stratus::TextureFormat::R8, stratus::TextureFormat::RGB565,
+                              stratus::TextureFormat::R32F, stratus::TextureFormat::RGBA16F}) {
+        const auto texture = context.device.createTexture(
+            {.format = format, .width = kSize, .height = kSize, .renderTarget = true});
+        const size_t size = stratus::textureBytes(format, kSize, kSize);
+        stratus::CommandList* frame = context.device.beginFrame();
+        if (!frame) return;
+        frame->beginRenderPass({.target = texture, .clearColor = {0.5f, 0.25f, 1.0f, 1.0f}});
+        frame->endRenderPass();
+        const auto pending = frame->readback(texture);
+        context.device.endFrame();
+        const Image later = collect(context, pending, size);
+        Image now(size);
+        context.expect(context.device.readTexture(texture, now) && later == now,
+                       "a readback differs from a blocking read");
+        context.device.destroy(texture);
+    }
+
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    Image image(kBytes);
+    bool rejected =
+        context.device.collectReadback(whole, image) == stratus::ReadbackStatus::Failed &&
+        context.device.collectReadback(cancelled, image) == stratus::ReadbackStatus::Failed;
+    if (stratus::CommandList* frame = context.device.beginFrame()) {
+        const std::array<stratus::Rect, 1> outside{{{kHalf, 0, kSize, 1}}};
+        rejected &= !frame->readback(source) && !frame->readback(target, outside);
+        frame->beginRenderPass({.target = context.target});
+        rejected &= !frame->readback(target);
+        frame->endRenderPass();
+        context.device.endFrame();
+    }
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    context.expect(rejected, "bad readbacks passed");
+
+    context.device.destroy(source);
+    context.device.destroy(target);
+    context.device.destroy(depth);
+}
+
 void testRejected(Context& context) {
     stratus::logging::setMinLevel(stratus::LogLevel::Off);
     Image pixel;
@@ -717,6 +821,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testFloatDepth(context);
     testSwizzle(context);
     testBlit(context);
+    testReadback(context);
     testDestroyInFlight(context);
     testRejected(context);
     device->waitIdle();

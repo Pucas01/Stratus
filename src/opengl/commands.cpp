@@ -53,6 +53,7 @@ CommandList* OpenGLDevice::beginFrame() {
     }
 
     m_recording = true;
+    ++m_frameSerial;
     m_target = 0;
     m_depthTarget = 0;
     m_pipeline = 0;

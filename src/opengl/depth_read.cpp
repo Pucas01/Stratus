@@ -9,6 +9,11 @@ namespace {
 
 constexpr uint32_t kGroupSize = 8;
 constexpr size_t kLogBytes = 1024;
+constexpr GLint kOriginXLocation = 0;
+constexpr GLint kOriginYLocation = 1;
+constexpr GLint kWidthLocation = 2;
+constexpr GLint kHeightLocation = 3;
+constexpr GLint kFirstLocation = 4;
 
 constexpr const char* kDesktopHeader = "#version 430\n";
 constexpr const char* kEsHeader = "#version 320 es\n"
@@ -21,12 +26,17 @@ layout(binding = 0) uniform highp sampler2D depthTexture;
 layout(std430, binding = 0) writeonly buffer Depths {
     float values[];
 };
+layout(location = 0) uniform int originX;
+layout(location = 1) uniform int originY;
+layout(location = 2) uniform int width;
+layout(location = 3) uniform int height;
+layout(location = 4) uniform int first;
 
 void main() {
-    ivec2 size = textureSize(depthTexture, 0);
     ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
-    if (pixel.x < size.x && pixel.y < size.y)
-        values[pixel.y * size.x + pixel.x] = texelFetch(depthTexture, pixel, 0).r;
+    if (pixel.x < width && pixel.y < height)
+        values[first + pixel.y * width + pixel.x] =
+            texelFetch(depthTexture, ivec2(originX, originY) + pixel, 0).r;
 }
 )";
 
@@ -58,6 +68,25 @@ bool OpenGLDevice::createDepthReadProgram() {
     return true;
 }
 
+void OpenGLDevice::dispatchDepthRead(const Texture& texture, std::span<const Rect> areas) {
+    m_gl.ActiveTexture(GL_TEXTURE0);
+    m_gl.BindTexture(GL_TEXTURE_2D, texture.name);
+    m_gl.BindSampler(0, m_samplers.at(m_nearestSampler.id));
+    m_gl.UseProgram(m_depthReadProgram);
+    uint32_t first = 0;
+    for (const Rect& area : areas) {
+        m_gl.Uniform1i(kOriginXLocation, area.x);
+        m_gl.Uniform1i(kOriginYLocation, area.y);
+        m_gl.Uniform1i(kWidthLocation, static_cast<GLint>(area.width));
+        m_gl.Uniform1i(kHeightLocation, static_cast<GLint>(area.height));
+        m_gl.Uniform1i(kFirstLocation, static_cast<GLint>(first));
+        m_gl.DispatchCompute((area.width + kGroupSize - 1) / kGroupSize,
+                             (area.height + kGroupSize - 1) / kGroupSize, 1);
+        first += area.width * area.height;
+    }
+    m_gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+}
+
 bool OpenGLDevice::readDepth(const Texture& texture, std::span<std::byte> pixels) {
     if (!createDepthReadProgram()) return false;
     const auto bytes = static_cast<GLsizeiptr>(pixels.size());
@@ -68,13 +97,8 @@ bool OpenGLDevice::readDepth(const Texture& texture, std::span<std::byte> pixels
     m_gl.BufferData(GL_SHADER_STORAGE_BUFFER, bytes, nullptr, GL_STREAM_READ);
     m_gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, buffer);
 
-    m_gl.ActiveTexture(GL_TEXTURE0);
-    m_gl.BindTexture(GL_TEXTURE_2D, texture.name);
-    m_gl.BindSampler(0, m_samplers.at(m_nearestSampler.id));
-    m_gl.UseProgram(m_depthReadProgram);
-    m_gl.DispatchCompute((texture.width + kGroupSize - 1) / kGroupSize,
-                         (texture.height + kGroupSize - 1) / kGroupSize, 1);
-    m_gl.MemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+    const Rect whole{0, 0, texture.width, texture.height};
+    dispatchDepthRead(texture, std::span(&whole, 1));
 
     const void* mapped = m_gl.MapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, bytes, GL_MAP_READ_BIT);
     const bool ok = mapped != nullptr;

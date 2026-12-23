@@ -49,6 +49,7 @@ public:
     void destroy(SamplerHandle sampler) override;
     void destroy(ShaderHandle shader) override;
     void destroy(PipelineHandle pipeline) override;
+    void destroy(ReadbackHandle readback) override;
 
     bool supportsFormat(TextureFormat format) const override;
     void resize(uint32_t width, uint32_t height) override;
@@ -73,6 +74,8 @@ public:
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
     bool blit(const BlitDesc& desc) override;
+    ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
+    ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
     void setViewport(const Viewport& viewport) override;
     void setScissor(const Rect& scissor) override;
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
@@ -109,6 +112,15 @@ private:
         TextureShape shape;
     };
 
+    struct Readback {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        size_t size = 0;
+        bool depth24 = false;
+        uint32_t frame = 0;
+        uint64_t serial = 0;
+    };
+
     struct Pipeline {
         VkPipeline handle = VK_NULL_HANDLE;
         PassLayout layout;
@@ -128,6 +140,11 @@ private:
     bool createLayouts();
     bool createDefaultResources();
     bool acquireImage(const Frame& frame);
+    bool createReadback(const Texture& texture, size_t size, Readback& readback);
+    void recordReadback(VkCommandBuffer commands, const Texture& texture, VkBuffer buffer,
+                        std::span<const Rect> areas);
+    bool copyReadback(const Readback& readback, std::span<std::byte> pixels);
+    bool isComplete(const Readback& readback) const;
     void retire(std::function<void()> release);
     void releaseRetired(uint32_t frame);
     void presentImage();
@@ -175,6 +192,9 @@ private:
     std::vector<VkSemaphore> m_renderFinished;
     std::array<Frame, kFramesInFlight> m_frames{};
     uint32_t m_frameIndex = 0;
+    uint64_t m_frameSerial = 0;
+    std::array<uint64_t, kFramesInFlight> m_slotSerials{};
+    std::unordered_map<uint32_t, Readback> m_readbacks;
     std::array<std::vector<std::function<void()>>, kFramesInFlight> m_retired;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<TransientPool, kFramesInFlight> m_staging;

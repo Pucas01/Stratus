@@ -206,6 +206,17 @@ struct TextureHandle {
     explicit operator bool() const { return id != 0; }
 };
 
+struct ReadbackHandle {
+    uint32_t id = 0;
+    explicit operator bool() const { return id != 0; }
+};
+
+enum class ReadbackStatus {
+    Pending,
+    Ready,
+    Failed,
+};
+
 struct SamplerHandle {
     uint32_t id = 0;
     explicit operator bool() const { return id != 0; }
@@ -396,6 +407,7 @@ public:
     virtual bool updateTexture(TextureHandle texture, const TextureRegion& region,
                                std::span<const std::byte> data) = 0;
     virtual bool blit(const BlitDesc& desc) = 0;
+    virtual ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas = {}) = 0;
     virtual void setViewport(const Viewport& viewport) = 0;
     virtual void setScissor(const Rect& scissor) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
@@ -419,12 +431,15 @@ public:
     virtual void destroy(SamplerHandle sampler) = 0;
     virtual void destroy(ShaderHandle shader) = 0;
     virtual void destroy(PipelineHandle pipeline) = 0;
+    virtual void destroy(ReadbackHandle readback) = 0;
 
     virtual bool supportsFormat(TextureFormat format) const = 0;
     virtual void resize(uint32_t width, uint32_t height) = 0;
     virtual CommandList* beginFrame() = 0;
     virtual void endFrame() = 0;
     virtual bool readTexture(TextureHandle texture, std::span<std::byte> pixels) = 0;
+    virtual ReadbackStatus collectReadback(ReadbackHandle readback,
+                                           std::span<std::byte> pixels) = 0;
     virtual void waitIdle() = 0;
 
     virtual const char* adapterName() const = 0;

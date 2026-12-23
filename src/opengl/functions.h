@@ -34,6 +34,9 @@
     X(PFNGLCOLORMASKPROC, ColorMask)                                                               \
     X(PFNGLCOLORMASKIPROC, ColorMaski)                                                             \
     X(PFNGLCOMPILESHADERPROC, CompileShader)                                                       \
+    X(PFNGLCLIENTWAITSYNCPROC, ClientWaitSync)                                                     \
+    X(PFNGLDELETESYNCPROC, DeleteSync)                                                             \
+    X(PFNGLFENCESYNCPROC, FenceSync)                                                               \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, CompressedTexSubImage2D)                                   \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC, CompressedTexSubImage3D)                                   \
     X(PFNGLCREATEPROGRAMPROC, CreateProgram)                                                       \

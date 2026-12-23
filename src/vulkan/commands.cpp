@@ -82,6 +82,7 @@ CommandList* VulkanDevice::beginFrame() {
 
     vkResetFences(m_device.device, 1, &frame.fence);
     vkResetCommandPool(m_device.device, frame.pool, 0);
+    m_slotSerials[m_frameIndex] = ++m_frameSerial;
 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;

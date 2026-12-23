@@ -194,61 +194,145 @@ bool VulkanDevice::canGenerateMipmaps(VkFormat format) const {
     return (properties.optimalTilingFeatures & kNeeded) == kNeeded;
 }
 
-bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
-    const auto found = m_textures.find(texture.id);
-    if (m_recording || found == m_textures.end() || !found->second.renderTarget) {
-        logging::error("vk", "only render targets can be read, outside a frame");
-        return false;
-    }
-    const VkExtent2D extent = found->second.extent;
-    const TextureShape shape = found->second.shape;
-    const size_t expected = levelBytes(shape, 0);
-    if (pixels.size() != expected) {
-        logging::error("vk", "readback buffer size does not match the texture");
-        return false;
-    }
-
+bool VulkanDevice::createReadback(const Texture& texture, size_t size, Readback& readback) {
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = expected;
+    bufferInfo.size = size;
     bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
     allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
 
-    VkBuffer readback = VK_NULL_HANDLE;
-    VmaAllocation allocation = VK_NULL_HANDLE;
-    if (!check(vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &readback, &allocation,
-                               nullptr),
-               "vmaCreateBuffer"))
+    readback.size = size;
+    readback.depth24 =
+        texture.depth && depthFormatFor(texture.shape.format) == VK_FORMAT_D24_UNORM_S8_UINT;
+    return check(vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &readback.buffer,
+                                 &readback.allocation, nullptr),
+                 "vmaCreateBuffer");
+}
+
+void VulkanDevice::recordReadback(VkCommandBuffer commands, const Texture& texture, VkBuffer buffer,
+                                  std::span<const Rect> areas) {
+    const VkImageAspectFlags aspects = texture.depth
+                                           ? depthAspects(depthFormatFor(texture.shape.format))
+                                           : VkImageAspectFlags{VK_IMAGE_ASPECT_COLOR_BIT};
+    transition(commands, texture.image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects);
+
+    std::vector<VkBufferImageCopy> regions;
+    regions.reserve(areas.size());
+    VkDeviceSize offset = 0;
+    for (const Rect& area : areas) {
+        VkBufferImageCopy region{};
+        region.bufferOffset = offset;
+        region.imageSubresource.aspectMask =
+            texture.depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = {area.x, area.y, 0};
+        region.imageExtent = {area.width, area.height, 1};
+        regions.push_back(region);
+        offset += VkDeviceSize{area.width} * area.height * formatBlock(texture.shape.format).bytes;
+    }
+    vkCmdCopyImageToBuffer(commands, texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer,
+                           static_cast<uint32_t>(regions.size()), regions.data());
+
+    transition(commands, texture.image, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects);
+
+    VkMemoryBarrier2 toHost{};
+    toHost.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    toHost.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    toHost.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    toHost.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    toHost.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &toHost;
+    vkCmdPipelineBarrier2(commands, &dependency);
+}
+
+bool VulkanDevice::copyReadback(const Readback& readback, std::span<std::byte> pixels) {
+    if (!check(vmaCopyAllocationToMemory(m_allocator, readback.allocation, 0, pixels.data(),
+                                         readback.size),
+               "vmaCopyAllocationToMemory"))
         return false;
+    if (readback.depth24) unpackDepth24(pixels);
+    return true;
+}
 
-    const VkImage image = found->second.image;
-    const bool depth = found->second.depth;
-    const VkImageAspectFlags aspects = depth ? depthAspects(depthFormatFor(shape.format))
-                                             : VkImageAspectFlags{VK_IMAGE_ASPECT_COLOR_BIT};
-    bool ok = submitOnce([&](VkCommandBuffer commands) {
-                  transition(commands, image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects);
+bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
+    const auto found = m_textures.find(texture.id);
+    if (m_recording || found == m_textures.end() || !found->second.renderTarget) {
+        logging::error("vk", "only render targets can be read, outside a frame");
+        return false;
+    }
+    std::vector<Rect> areas;
+    size_t expected = 0;
+    if (!resolveReadback(found->second.shape, {}, "vk", areas, expected)) return false;
+    if (pixels.size() != expected) {
+        logging::error("vk", "readback buffer size does not match the texture");
+        return false;
+    }
 
-                  VkBufferImageCopy region{};
-                  region.imageSubresource.aspectMask =
-                      depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-                  region.imageSubresource.layerCount = 1;
-                  region.imageExtent = {extent.width, extent.height, 1};
-                  vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                         readback, 1, &region);
-
-                  transition(commands, image, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects);
-              }) &&
-              check(vmaCopyAllocationToMemory(m_allocator, allocation, 0, pixels.data(), expected),
-                    "vmaCopyAllocationToMemory");
-    if (ok && depth && depthFormatFor(shape.format) == VK_FORMAT_D24_UNORM_S8_UINT)
-        unpackDepth24(pixels);
-    vmaDestroyBuffer(m_allocator, readback, allocation);
+    Readback readback;
+    if (!createReadback(found->second, expected, readback)) return false;
+    const bool ok = submitOnce([&](VkCommandBuffer commands) {
+                        recordReadback(commands, found->second, readback.buffer, areas);
+                    }) &&
+                    copyReadback(readback, pixels);
+    vmaDestroyBuffer(m_allocator, readback.buffer, readback.allocation);
     return ok;
+}
+
+ReadbackHandle VulkanDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
+    const auto found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || found == m_textures.end() || !found->second.renderTarget) {
+        logging::error("vk", "a readback takes a render target, inside a frame and outside a pass");
+        return {};
+    }
+    std::vector<Rect> resolved;
+    size_t size = 0;
+    if (!resolveReadback(found->second.shape, areas, "vk", resolved, size)) return {};
+
+    Readback readback;
+    if (!createReadback(found->second, size, readback)) return {};
+    readback.frame = m_frameIndex;
+    readback.serial = m_frameSerial;
+    recordReadback(m_frames[m_frameIndex].commands, found->second, readback.buffer, resolved);
+
+    const uint32_t id = m_nextId++;
+    m_readbacks.emplace(id, readback);
+    return {id};
+}
+
+bool VulkanDevice::isComplete(const Readback& readback) const {
+    if (m_slotSerials[readback.frame] != readback.serial) return true;
+    if (m_recording && readback.frame == m_frameIndex) return false;
+    return vkGetFenceStatus(m_device.device, m_frames[readback.frame].fence) == VK_SUCCESS;
+}
+
+ReadbackStatus VulkanDevice::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
+    const auto found = m_readbacks.find(readback.id);
+    if (found == m_readbacks.end() || pixels.size() != found->second.size) {
+        logging::error("vk", "unknown readback, or its buffer has the wrong size");
+        return ReadbackStatus::Failed;
+    }
+    if (!isComplete(found->second)) return ReadbackStatus::Pending;
+    const bool ok = copyReadback(found->second, pixels);
+    vmaDestroyBuffer(m_allocator, found->second.buffer, found->second.allocation);
+    m_readbacks.erase(found);
+    return ok ? ReadbackStatus::Ready : ReadbackStatus::Failed;
+}
+
+void VulkanDevice::destroy(ReadbackHandle readback) {
+    const auto found = m_readbacks.find(readback.id);
+    if (found == m_readbacks.end()) return;
+    retire([this, gone = found->second] {
+        vmaDestroyBuffer(m_allocator, gone.buffer, gone.allocation);
+    });
+    m_readbacks.erase(found);
 }
 
 TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {

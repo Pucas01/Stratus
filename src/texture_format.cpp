@@ -103,16 +103,37 @@ size_t textureDataBytes(const TextureShape& shape, uint32_t levels) {
     return total;
 }
 
+namespace {
+
+bool resolveArea(Rect area, const TextureShape& shape, Rect& result) {
+    if (area.width == 0 && area.height == 0) area = {0, 0, shape.width, shape.height};
+    result = area;
+    return area.x >= 0 && area.y >= 0 && area.width != 0 && area.height != 0 &&
+           int64_t{area.x} + area.width <= shape.width &&
+           int64_t{area.y} + area.height <= shape.height;
+}
+
+} // namespace
+
+bool resolveReadback(const TextureShape& shape, std::span<const Rect> areas, const char* tag,
+                     std::vector<Rect>& resolved, size_t& bytes) {
+    constexpr Rect kWhole{};
+    if (areas.empty()) areas = std::span(&kWhole, 1);
+    resolved.resize(areas.size());
+    bytes = 0;
+    for (size_t i = 0; i < areas.size(); ++i) {
+        if (!resolveArea(areas[i], shape, resolved[i])) {
+            logging::error(tag, "readback area is out of bounds");
+            return false;
+        }
+        bytes += size_t{resolved[i].width} * resolved[i].height * formatBlock(shape.format).bytes;
+    }
+    return true;
+}
+
 bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const TextureShape& target,
                  const char* tag, Rect& from, Rect& to) {
-    const auto resolve = [](Rect area, const TextureShape& shape, Rect& result) {
-        if (area.width == 0 && area.height == 0) area = {0, 0, shape.width, shape.height};
-        result = area;
-        return area.x >= 0 && area.y >= 0 && area.width != 0 && area.height != 0 &&
-               int64_t{area.x} + area.width <= shape.width &&
-               int64_t{area.y} + area.height <= shape.height;
-    };
-    if (!resolve(desc.sourceArea, source, from) || !resolve(desc.targetArea, target, to)) {
+    if (!resolveArea(desc.sourceArea, source, from) || !resolveArea(desc.targetArea, target, to)) {
         logging::error(tag, "blit area is out of bounds");
         return false;
     }

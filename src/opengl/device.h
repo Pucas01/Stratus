@@ -38,6 +38,7 @@ public:
     void destroy(SamplerHandle sampler) override;
     void destroy(ShaderHandle shader) override;
     void destroy(PipelineHandle pipeline) override;
+    void destroy(ReadbackHandle readback) override;
 
     bool supportsFormat(TextureFormat format) const override;
     void resize(uint32_t width, uint32_t height) override;
@@ -62,6 +63,8 @@ public:
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
     bool blit(const BlitDesc& desc) override;
+    ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
+    ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
     void setViewport(const Viewport& viewport) override;
     void setScissor(const Rect& scissor) override;
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
@@ -98,6 +101,16 @@ private:
         std::vector<SamplerBinding> samplers;
     };
 
+    struct Readback {
+        GLuint buffer = 0;
+        GLsync fence = nullptr;
+        size_t size = 0;
+        size_t sourceSize = 0;
+        TextureFormat format = TextureFormat::RGBA8;
+        bool depth = false;
+        uint64_t serial = 0;
+    };
+
     struct Pipeline {
         GLuint program = 0;
         GLint baseInstance = -1;
@@ -126,6 +139,8 @@ private:
     bool isTarget(uint32_t texture) const;
     bool readColor(const Texture& texture, std::span<std::byte> pixels);
     bool readDepth(const Texture& texture, std::span<std::byte> pixels);
+    void dispatchDepthRead(const Texture& texture, std::span<const Rect> areas);
+    void deleteReadback(const Readback& readback);
     bool createDepthReadProgram();
     void applyState(const Pipeline& pipeline);
     void attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height);
@@ -154,6 +169,8 @@ private:
     GLuint m_depthReadProgram = 0;
     SamplerHandle m_nearestSampler;
     uint32_t m_frameIndex = 0;
+    uint64_t m_frameSerial = 0;
+    std::unordered_map<uint32_t, Readback> m_readbacks;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<VertexBinding, kMaxVertexBuffers> m_vertexBindings{};
     VertexBinding m_indexBinding;

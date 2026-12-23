@@ -3,6 +3,7 @@
 #include "stratus/stratus.h"
 
 #include <array>
+#include <vector>
 
 namespace stratus {
 
@@ -38,6 +39,8 @@ size_t levelBytes(const TextureShape& shape, uint32_t level);
 size_t textureDataBytes(const TextureShape& shape, uint32_t levels);
 bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const TextureShape& target,
                  const char* tag, Rect& from, Rect& to);
+bool resolveReadback(const TextureShape& shape, std::span<const Rect> areas, const char* tag,
+                     std::vector<Rect>& resolved, size_t& bytes);
 bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape);
 bool validRegion(const TextureShape& shape, const TextureRegion& region, size_t bytes,
                  const char* tag);

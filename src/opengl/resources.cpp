@@ -38,6 +38,50 @@ uint16_t toHalf(float value) {
     return static_cast<uint16_t>(sign | rounded);
 }
 
+struct ColorRead {
+    GLenum type = GL_UNSIGNED_BYTE;
+    size_t bytes = 4;
+    bool convert = false;
+};
+
+ColorRead colorRead(TextureFormat format) {
+    switch (format) {
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA8Srgb: return {GL_UNSIGNED_BYTE, 4, false};
+        case TextureFormat::R8:
+        case TextureFormat::RG8:
+        case TextureFormat::RGB565: return {GL_UNSIGNED_BYTE, 4, true};
+        default: return {GL_FLOAT, 4 * sizeof(float), true};
+    }
+}
+
+void convertTexels(TextureFormat format, std::span<const std::byte> source,
+                   std::span<std::byte> pixels) {
+    const size_t stride = formatBlock(format).bytes;
+    const size_t step = colorRead(format).bytes;
+    for (size_t i = 0; i < pixels.size() / stride; ++i) {
+        const std::byte* texel = &source[i * step];
+        std::byte* out = &pixels[i * stride];
+        if (format == TextureFormat::R8 || format == TextureFormat::RG8 ||
+            format == TextureFormat::R32F) {
+            std::memcpy(out, texel, stride);
+        } else if (format == TextureFormat::RGB565) {
+            const auto scale = [texel](size_t channel, int top) {
+                return (std::to_integer<int>(texel[channel]) * top + 127) / 255;
+            };
+            const auto packed =
+                static_cast<uint16_t>(scale(0, 31) << 11 | scale(1, 63) << 5 | scale(2, 31));
+            std::memcpy(out, &packed, stride);
+        } else {
+            std::array<float, 4> values{};
+            std::memcpy(values.data(), texel, sizeof(values));
+            std::array<uint16_t, 4> half{};
+            std::ranges::transform(values, half.begin(), toHalf);
+            std::memcpy(out, half.data(), stride);
+        }
+    }
+}
+
 GlFormat glFormat(TextureFormat format) {
     switch (format) {
         case TextureFormat::RGBA8: return {GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE};
@@ -233,46 +277,107 @@ bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
 
 bool OpenGLDevice::readColor(const Texture& texture, std::span<std::byte> pixels) {
     const TextureFormat format = texture.shape.format;
+    const ColorRead read = colorRead(format);
     const auto width = static_cast<GLsizei>(texture.width);
     const auto height = static_cast<GLsizei>(texture.height);
-    const size_t count = static_cast<size_t>(texture.width) * texture.height;
-    const size_t stride = formatBlock(format).bytes;
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
-
-    if (format == TextureFormat::RGBA8 || format == TextureFormat::RGBA8Srgb) {
-        m_gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    if (!read.convert) {
+        m_gl.ReadPixels(0, 0, width, height, GL_RGBA, read.type, pixels.data());
         return true;
     }
-    if (format == TextureFormat::R8 || format == TextureFormat::RG8 ||
-        format == TextureFormat::RGB565) {
-        std::vector<std::array<uint8_t, 4>> source(count);
-        m_gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, source.data());
-        for (size_t i = 0; i < count; ++i) {
-            if (format != TextureFormat::RGB565) {
-                std::memcpy(&pixels[i * stride], source[i].data(), stride);
-                continue;
-            }
-            const auto scale = [](uint8_t value, int top) { return (value * top + 127) / 255; };
-            const auto packed =
-                static_cast<uint16_t>(scale(source[i][0], 31) << 11 | scale(source[i][1], 63) << 5 |
-                                      scale(source[i][2], 31));
-            std::memcpy(&pixels[i * stride], &packed, stride);
-        }
-        return true;
-    }
-
-    std::vector<std::array<float, 4>> source(count);
-    m_gl.ReadPixels(0, 0, width, height, GL_RGBA, GL_FLOAT, source.data());
-    for (size_t i = 0; i < count; ++i) {
-        if (format == TextureFormat::R32F) {
-            std::memcpy(&pixels[i * stride], source[i].data(), stride);
-            continue;
-        }
-        std::array<uint16_t, 4> half{};
-        std::ranges::transform(source[i], half.begin(), toHalf);
-        std::memcpy(&pixels[i * stride], half.data(), stride);
-    }
+    std::vector<std::byte> source(size_t{texture.width} * texture.height * read.bytes);
+    m_gl.ReadPixels(0, 0, width, height, GL_RGBA, read.type, source.data());
+    convertTexels(format, source, pixels);
     return true;
+}
+
+ReadbackHandle OpenGLDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
+    const auto found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || found == m_textures.end() ||
+        (!found->second.framebuffer && !found->second.depth)) {
+        logging::error("gl", "a readback takes a render target, inside a frame and outside a pass");
+        return {};
+    }
+    const Texture& source = found->second;
+    std::vector<Rect> resolved;
+    Readback readback;
+    if (!resolveReadback(source.shape, areas, "gl", resolved, readback.size)) return {};
+    readback.format = source.shape.format;
+    readback.depth = source.depth;
+    readback.serial = m_frameSerial;
+    if (source.depth && !createDepthReadProgram()) return {};
+
+    const ColorRead read = colorRead(readback.format);
+    const size_t texels = readback.size / formatBlock(readback.format).bytes;
+    readback.sourceSize = source.depth ? readback.size : texels * read.bytes;
+    const GLenum target = source.depth ? GL_SHADER_STORAGE_BUFFER : GL_PIXEL_PACK_BUFFER;
+    m_gl.GenBuffers(1, &readback.buffer);
+    m_gl.BindBuffer(target, readback.buffer);
+    m_gl.BufferData(target, static_cast<GLsizeiptr>(readback.sourceSize), nullptr, GL_STREAM_READ);
+    if (source.depth) {
+        m_gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, readback.buffer);
+        dispatchDepthRead(source, resolved);
+    } else {
+        m_gl.BindFramebuffer(GL_FRAMEBUFFER, source.framebuffer);
+        size_t offset = 0;
+        for (const Rect& area : resolved) {
+            m_gl.ReadPixels(area.x, area.y, static_cast<GLsizei>(area.width),
+                            static_cast<GLsizei>(area.height), GL_RGBA, read.type,
+                            reinterpret_cast<void*>(offset));
+            offset += size_t{area.width} * area.height * read.bytes;
+        }
+    }
+    m_gl.BindBuffer(target, 0);
+    readback.fence = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+    const uint32_t id = m_nextId++;
+    m_readbacks.emplace(id, readback);
+    return {id};
+}
+
+ReadbackStatus OpenGLDevice::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
+    const auto found = m_readbacks.find(readback.id);
+    if (found == m_readbacks.end() || pixels.size() != found->second.size) {
+        logging::error("gl", "unknown readback, or its buffer has the wrong size");
+        return ReadbackStatus::Failed;
+    }
+    const Readback& pending = found->second;
+    if (m_recording && pending.serial == m_frameSerial) return ReadbackStatus::Pending;
+    const GLenum state = m_gl.ClientWaitSync(pending.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+    if (state == GL_TIMEOUT_EXPIRED) return ReadbackStatus::Pending;
+
+    bool ok = state != GL_WAIT_FAILED;
+    if (ok) {
+        m_gl.BindBuffer(GL_COPY_READ_BUFFER, pending.buffer);
+        const void* mapped = m_gl.MapBufferRange(
+            GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(pending.sourceSize), GL_MAP_READ_BIT);
+        ok = mapped != nullptr;
+        if (ok) {
+            const std::span source(static_cast<const std::byte*>(mapped), pending.sourceSize);
+            if (pending.depth || !colorRead(pending.format).convert)
+                std::memcpy(pixels.data(), source.data(), pixels.size());
+            else
+                convertTexels(pending.format, source, pixels);
+            m_gl.UnmapBuffer(GL_COPY_READ_BUFFER);
+        }
+        m_gl.BindBuffer(GL_COPY_READ_BUFFER, 0);
+    }
+    if (!ok) logging::error("gl", "could not collect the readback");
+    deleteReadback(pending);
+    m_readbacks.erase(found);
+    return ok ? ReadbackStatus::Ready : ReadbackStatus::Failed;
+}
+
+void OpenGLDevice::deleteReadback(const Readback& readback) {
+    m_gl.DeleteSync(readback.fence);
+    m_gl.DeleteBuffers(1, &readback.buffer);
+}
+
+void OpenGLDevice::destroy(ReadbackHandle readback) {
+    const auto found = m_readbacks.find(readback.id);
+    if (found == m_readbacks.end()) return;
+    deleteReadback(found->second);
+    m_readbacks.erase(found);
 }
 
 void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& region,
