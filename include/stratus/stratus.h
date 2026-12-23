@@ -160,6 +160,11 @@ enum class PrimitiveTopology {
     Points,
 };
 
+enum class FillMode {
+    Solid,
+    Wireframe,
+};
+
 enum class CullMode {
     None,
     Front,
@@ -365,6 +370,7 @@ struct PipelineDesc {
     PrimitiveTopology topology = PrimitiveTopology::Triangles;
     TextureFormat depthFormat = TextureFormat::DepthStencil;
     std::span<const ColorTarget> extraTargets;
+    FillMode fill = FillMode::Solid;
 };
 
 struct RenderPassDesc {
@@ -435,7 +441,9 @@ public:
     virtual void destroy(ReadbackHandle readback) = 0;
 
     virtual bool supportsFormat(TextureFormat format) const = 0;
+    virtual bool supportsWireframe() const = 0;
     virtual void resize(uint32_t width, uint32_t height) = 0;
+    virtual void setVsync(bool vsync) = 0;
     virtual CommandList* beginFrame() = 0;
     virtual void endFrame() = 0;
     virtual bool readTexture(TextureHandle texture, std::span<std::byte> pixels) = 0;

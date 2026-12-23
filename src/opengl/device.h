@@ -42,7 +42,9 @@ public:
     void destroy(ReadbackHandle readback) override;
 
     bool supportsFormat(TextureFormat format) const override;
+    bool supportsWireframe() const override { return !m_es; }
     void resize(uint32_t width, uint32_t height) override;
+    void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
     void endFrame() override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
@@ -125,6 +127,7 @@ private:
         CullMode cull = CullMode::None;
         std::vector<ColorTarget> targets;
         PrimitiveTopology topology = PrimitiveTopology::Triangles;
+        FillMode fill = FillMode::Solid;
     };
 
     class Scope {

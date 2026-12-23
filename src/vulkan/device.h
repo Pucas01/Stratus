@@ -55,7 +55,9 @@ public:
     void destroy(ReadbackHandle readback) override;
 
     bool supportsFormat(TextureFormat format) const override;
+    bool supportsWireframe() const override { return m_hasWireframe; }
     void resize(uint32_t width, uint32_t height) override;
+    void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
     void endFrame() override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
@@ -215,6 +217,7 @@ private:
     std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};
     PassLayout m_passLayout;
     bool m_hasIndependentBlend = false;
+    bool m_hasWireframe = false;
     bool m_pipelineMatchesPass = false;
     uint32_t m_pipeline = 0;
     uint32_t m_vertexSlots = 0;

@@ -519,6 +519,10 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
         return {};
     }
 
+    if (desc.fill == FillMode::Wireframe && m_es) {
+        logging::error("gl", "OpenGL ES cannot draw wireframes");
+        return {};
+    }
     PassLayout layout;
     if (!resolvePipelineLayout(desc, "gl", layout)) return {};
     if (!validVertexLayout(desc)) {
@@ -537,6 +541,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
                       desc.cull,
                       {{layout.colors[0], desc.blend, desc.colorWriteMask}},
                       desc.topology};
+    pipeline.fill = desc.fill;
     pipeline.targets.insert(pipeline.targets.end(), desc.extraTargets.begin(),
                             desc.extraTargets.end());
     for (const SamplerBinding& binding : fragment->second.samplers) {

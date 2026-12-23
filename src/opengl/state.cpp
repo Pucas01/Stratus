@@ -37,6 +37,11 @@ void OpenGLDevice::applyState(const Pipeline& pipeline) {
             m_gl.Disable(capability);
     };
 
+#if !defined(__ANDROID__)
+    if (!m_es)
+        m_gl.PolygonMode(GL_FRONT_AND_BACK,
+                         pipeline.fill == FillMode::Wireframe ? GL_LINE : GL_FILL);
+#endif
     for (GLuint i = 0; i < pipeline.targets.size(); ++i) {
         const BlendState& blend = pipeline.targets[i].blend;
         if (blend.enabled)

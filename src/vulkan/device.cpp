@@ -89,6 +89,9 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     VkPhysicalDeviceFeatures independent{};
     independent.independentBlend = VK_TRUE;
     m_hasIndependentBlend = physical.value().enable_features_if_present(independent);
+    VkPhysicalDeviceFeatures lines{};
+    lines.fillModeNonSolid = VK_TRUE;
+    m_hasWireframe = physical.value().enable_features_if_present(lines);
     VkPhysicalDeviceFeatures bc{};
     bc.textureCompressionBC = VK_TRUE;
     m_hasBc = physical.value().enable_features_if_present(bc);

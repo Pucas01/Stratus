@@ -890,6 +890,69 @@ void testThreads(Context& context) {
     context.expect(!twice, "a second frame was started inside a frame");
 }
 
+void testWireframe(Context& context) {
+    struct Vertex {
+        std::array<float, 4> position;
+        std::array<float, 4> color;
+    };
+    constexpr std::array<Vertex, 3> kVertices{{
+        {{0.0f, 0.6f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}},
+        {{-0.6f, -0.5f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}},
+        {{0.6f, -0.5f, 0.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}},
+    }};
+    constexpr uint32_t kBaseRow = 48;
+    const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                            "test_triangle.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(context.device, stratus::ShaderStage::Fragment,
+                                              "test_triangle.frag.spv", "psMain");
+    const auto buffer = context.device.createBuffer({std::as_bytes(std::span(kVertices))});
+    stratus::PipelineDesc desc{vertex, fragment, stratus::TextureFormat::RGBA8};
+
+    const auto render = [&](stratus::PipelineHandle pipeline) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return Image{};
+        commands->beginRenderPass({.target = context.target, .clearColor = {0, 0, 0, 1}});
+        commands->setPipeline(pipeline);
+        commands->setBuffer(0, buffer);
+        commands->draw(3);
+        commands->endRenderPass();
+        context.device.endFrame();
+        return readTarget(context);
+    };
+    const auto litAroundBase = [](const Image& image) {
+        int count = 0;
+        for (uint32_t y = kBaseRow - 2; y <= kBaseRow + 2; ++y)
+            for (uint32_t x = 0; x < kSize; ++x)
+                count += pixelAt(image, x, y)[0] > 128;
+        return count;
+    };
+
+    const auto solid = context.device.createPipeline(desc);
+    context.expect(matches(pixelAt(render(solid), kHalf, kHalf), kWhite), "solid fill is wrong");
+    desc.fill = stratus::FillMode::Wireframe;
+    if (context.device.supportsWireframe()) {
+        const auto lines = context.device.createPipeline(desc);
+        const Image image = render(lines);
+        context.expect(lines && matches(pixelAt(image, kHalf, kHalf), {0, 0, 0, 255}),
+                       "a wireframe was filled");
+        context.expect(litAroundBase(image) > 30 && litAroundBase(image) < 90,
+                       "a wireframe edge is missing");
+        context.expect(matches(pixelAt(render(solid), kHalf, kHalf), kWhite),
+                       "wireframe leaked into the next pipeline");
+        context.device.destroy(lines);
+    } else {
+        stratus::logging::setMinLevel(stratus::LogLevel::Off);
+        const auto lines = context.device.createPipeline(desc);
+        stratus::logging::setMinLevel(stratus::LogLevel::Info);
+        context.expect(!lines, "an unsupported wireframe pipeline was made");
+    }
+    context.device.setVsync(false);
+    context.device.destroy(solid);
+    context.device.destroy(buffer);
+    context.device.destroy(vertex);
+    context.device.destroy(fragment);
+}
+
 void testRejected(Context& context) {
     stratus::logging::setMinLevel(stratus::LogLevel::Off);
     Image pixel;
@@ -950,6 +1013,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testReadback(context);
     testDestroyInFlight(context);
     testThreads(context);
+    testWireframe(context);
     testRejected(context);
     device->waitIdle();
     return context.passed;

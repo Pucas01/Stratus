@@ -56,6 +56,12 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         m_gl.DebugMessageCallback(logMessage, nullptr);
     }
     queryExtensions();
+#if !defined(__ANDROID__)
+    if (!m_es && !m_gl.PolygonMode) {
+        logging::error("gl", "glPolygonMode is missing");
+        return false;
+    }
+#endif
     GLint uniformRange = 0;
     m_gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &uniformRange);
     m_maxUniformRange = std::min<size_t>(static_cast<size_t>(uniformRange), kMaxUniformBytes);
@@ -107,6 +113,11 @@ OpenGLDevice::~OpenGLDevice() {
 void OpenGLDevice::waitIdle() {
     const Scope scope(*this);
     m_gl.Finish();
+}
+
+void OpenGLDevice::setVsync(bool vsync) {
+    const Scope scope(*this);
+    if (!m_headless) m_context->setVsync(vsync);
 }
 
 void OpenGLDevice::acquire() {

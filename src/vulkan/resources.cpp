@@ -199,6 +199,10 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
         logging::error("vk", "this adapter cannot use several color targets");
         return {};
     }
+    if (desc.fill == FillMode::Wireframe && !m_hasWireframe) {
+        logging::error("vk", "this adapter cannot draw wireframes");
+        return {};
+    }
     if (!validVertexLayout(desc)) {
         logging::error("vk", "pipeline vertex layout is invalid");
         return {};
@@ -236,7 +240,8 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
 
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.polygonMode =
+        desc.fill == FillMode::Wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
     raster.cullMode = lookup(kCullModes, desc.cull);
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;

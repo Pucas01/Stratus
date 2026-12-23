@@ -10,6 +10,13 @@ void VulkanDevice::resize(uint32_t width, uint32_t height) {
     m_swapchainDirty = true;
 }
 
+void VulkanDevice::setVsync(bool vsync) {
+    const std::lock_guard lock(m_mutex);
+    if (m_headless || m_vsync == vsync) return;
+    m_vsync = vsync;
+    m_swapchainDirty = true;
+}
+
 void VulkanDevice::destroySwapchainViews() {
     for (VkImageView view : m_imageViews)
         vkDestroyImageView(m_device.device, view, nullptr);
@@ -45,7 +52,8 @@ bool VulkanDevice::recreateSwapchain() {
             .add_image_usage_flags(VK_IMAGE_USAGE_TRANSFER_DST_BIT)
             .set_desired_format({VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
             .set_desired_present_mode(m_vsync ? VK_PRESENT_MODE_FIFO_KHR
-                                              : VK_PRESENT_MODE_MAILBOX_KHR)
+                                              : VK_PRESENT_MODE_IMMEDIATE_KHR)
+            .add_fallback_present_mode(VK_PRESENT_MODE_MAILBOX_KHR)
             .set_old_swapchain(m_swapchain)
             .build();
     if (!swapchain) {

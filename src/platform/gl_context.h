@@ -17,6 +17,7 @@ public:
     virtual void* procAddress(const char* name) const = 0;
     virtual void resize(int width, int height) = 0;
     virtual void swapBuffers() = 0;
+    virtual void setVsync(bool vsync) = 0;
 };
 
 } // namespace stratus::platform

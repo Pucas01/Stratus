@@ -38,6 +38,7 @@ public:
     void* procAddress(const char* name) const override;
     void resize(int width, int height) override;
     void swapBuffers() override;
+    void setVsync(bool vsync) override;
 
 private:
     bool openDisplay(const NativeWindow& window);
@@ -175,7 +176,7 @@ bool EglContext::init(const NativeWindow& window, uint32_t width, uint32_t heigh
     m_context = eglCreateContext(m_display, config, EGL_NO_CONTEXT, attributes.data());
     if (m_context == EGL_NO_CONTEXT) return fail("eglCreateContext");
     if (!makeCurrent()) return false;
-    eglSwapInterval(m_display, desc.vsync ? 1 : 0);
+    setVsync(desc.vsync);
     return true;
 }
 
@@ -194,6 +195,10 @@ bool EglContext::makeCurrent() {
     if (!eglBindAPI(m_api) || !eglMakeCurrent(m_display, m_surface, m_surface, m_context))
         return fail("eglMakeCurrent");
     return true;
+}
+
+void EglContext::setVsync(bool vsync) {
+    if (!eglSwapInterval(m_display, vsync ? 1 : 0)) fail("eglSwapInterval");
 }
 
 void EglContext::releaseCurrent() {

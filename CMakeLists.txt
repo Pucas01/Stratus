@@ -185,6 +185,10 @@ if(STRATUS_BUILD_EXAMPLES)
     if(STRATUS_OPENGL)
         target_compile_definitions(texture_test PRIVATE STRATUS_HAS_OPENGL)
     endif()
+    stratus_add_shader(texture_test examples/triangle/triangle.hlsl vs_6_0 vsMain
+                       test_triangle.vert.spv)
+    stratus_add_shader(texture_test examples/triangle/triangle.hlsl ps_6_0 psMain
+                       test_triangle.frag.spv)
     stratus_add_shader(texture_test tests/sample.hlsl vs_6_0 vsMain test_sample.vert.spv)
     stratus_add_shader(texture_test tests/sample.hlsl ps_6_0 psMain test_sample.frag.spv)
 

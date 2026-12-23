@@ -116,6 +116,9 @@ struct Functions {
 #define STRATUS_GL_MEMBER(type, name) type name = nullptr;
     STRATUS_GL_FUNCTIONS(STRATUS_GL_MEMBER)
 #undef STRATUS_GL_MEMBER
+#if !defined(__ANDROID__)
+    PFNGLPOLYGONMODEPROC PolygonMode = nullptr;
+#endif
 };
 
 bool loadFunctions(const platform::IGlContext& context, Functions& functions);

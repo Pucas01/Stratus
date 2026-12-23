@@ -40,6 +40,7 @@ public:
     void* procAddress(const char* name) const override;
     void resize(int width, int height) override;
     void swapBuffers() override;
+    void setVsync(bool vsync) override;
 
 private:
     bool setPixelFormat();
@@ -108,9 +109,7 @@ bool WglContext::init(const NativeWindow& window, const GlContextDesc& desc) {
 
     if (!setPixelFormat() || !createContext(desc) || !makeCurrent()) return false;
 
-    const auto swapInterval =
-        reinterpret_cast<PFNWGLSWAPINTERVALEXTPROC>(wglProc("wglSwapIntervalEXT"));
-    if (swapInterval) swapInterval(desc.vsync ? 1 : 0);
+    setVsync(desc.vsync);
     return true;
 }
 
@@ -126,6 +125,12 @@ WglContext::~WglContext() {
 
 bool WglContext::makeCurrent() {
     return wglMakeCurrent(m_deviceContext, m_context) || fail("wglMakeCurrent");
+}
+
+void WglContext::setVsync(bool vsync) {
+    const auto swapInterval =
+        reinterpret_cast<PFNWGLSWAPINTERVALEXTPROC>(wglProc("wglSwapIntervalEXT"));
+    if (swapInterval) swapInterval(vsync ? 1 : 0);
 }
 
 void WglContext::releaseCurrent() {
