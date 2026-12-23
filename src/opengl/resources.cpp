@@ -126,7 +126,7 @@ GLint componentSwizzle(Swizzle swizzle, GLint identity) {
 }
 
 GLint minFilter(const SamplerDesc& desc) {
-    if (desc.filter == Filter::Linear)
+    if (desc.minFilter == Filter::Linear)
         return desc.mipFilter == Filter::Linear ? GL_LINEAR_MIPMAP_LINEAR
                                                 : GL_LINEAR_MIPMAP_NEAREST;
     return desc.mipFilter == Filter::Linear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST;
@@ -140,7 +140,8 @@ bool OpenGLDevice::createDefaultResources() {
     m_defaultTextureArray = createTexture(
         {.type = TextureType::Texture2DArray, .width = 1, .height = 1, .data = white});
     m_defaultSampler = createSampler({});
-    m_nearestSampler = createSampler({.filter = Filter::Nearest, .mipFilter = Filter::Nearest});
+    m_nearestSampler = createSampler(
+        {.minFilter = Filter::Nearest, .magFilter = Filter::Nearest, .mipFilter = Filter::Nearest});
     m_defaultBuffer = createBuffer({kDefaultBytes});
     const std::vector<std::byte> zeros(kMaxUniformBytes);
     m_defaultUniform = createBuffer({zeros, BufferUsage::Uniform});
@@ -502,7 +503,7 @@ GLint addressMode(AddressMode mode) {
 
 SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
     const Scope scope(*this);
-    const GLint filter = desc.filter == Filter::Linear ? GL_LINEAR : GL_NEAREST;
+    const GLint filter = desc.magFilter == Filter::Linear ? GL_LINEAR : GL_NEAREST;
 
     GLuint sampler = 0;
     m_gl.GenSamplers(1, &sampler);

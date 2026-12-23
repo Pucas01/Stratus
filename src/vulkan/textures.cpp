@@ -654,12 +654,15 @@ VkSamplerAddressMode addressMode(AddressMode mode) {
 
 SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
     const std::lock_guard lock(m_mutex);
-    const VkFilter filter = desc.filter == Filter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    const VkFilter minFilter =
+        desc.minFilter == Filter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+    const VkFilter magFilter =
+        desc.magFilter == Filter::Linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
 
     VkSamplerCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-    info.magFilter = filter;
-    info.minFilter = filter;
+    info.magFilter = magFilter;
+    info.minFilter = minFilter;
     info.addressModeU = addressMode(desc.addressU);
     info.addressModeV = addressMode(desc.addressV);
     info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;

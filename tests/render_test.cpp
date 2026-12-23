@@ -207,7 +207,8 @@ bool createScene(stratus::Device& device, Scene& scene) {
                                                .height = 2,
                                                .layers = 2,
                                                .data = std::as_bytes(std::span(kLayers))});
-    scene.nearest = device.createSampler({.filter = stratus::Filter::Nearest});
+    scene.nearest = device.createSampler(
+        {.minFilter = stratus::Filter::Nearest, .magFilter = stratus::Filter::Nearest});
     scene.first = device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
     scene.second = device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
     return scene.triangle && scene.layers && scene.blit && scene.vertices && scene.layerTexture &&

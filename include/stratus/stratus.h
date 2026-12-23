@@ -298,7 +298,8 @@ uint32_t fullMipCount(uint32_t width, uint32_t height);
 size_t textureBytes(TextureFormat format, uint32_t width, uint32_t height);
 
 struct SamplerDesc {
-    Filter filter = Filter::Linear;
+    Filter minFilter = Filter::Linear;
+    Filter magFilter = Filter::Linear;
     AddressMode addressU = AddressMode::ClampToEdge;
     AddressMode addressV = AddressMode::ClampToEdge;
     Filter mipFilter = Filter::Linear;

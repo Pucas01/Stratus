@@ -141,7 +141,8 @@ void testMipLevels(Context& context) {
     context.expect(matches(sample(context, texture, context.nearest, {kImplicitLod, 4.0f}), kBlue),
                    "minification picked the wrong level");
 
-    const stratus::SamplerDesc nearest{.filter = stratus::Filter::Nearest,
+    const stratus::SamplerDesc nearest{.minFilter = stratus::Filter::Nearest,
+                                       .magFilter = stratus::Filter::Nearest,
                                        .mipFilter = stratus::Filter::Nearest};
     stratus::SamplerDesc clamped = nearest;
     clamped.minLod = 1.0f;
@@ -153,6 +154,34 @@ void testMipLevels(Context& context) {
     const auto atMost = context.device.createSampler(clamped);
     context.expect(matches(sample(context, texture, atMost, {2.0f, 1.0f}), kGreen),
                    "maximum level of detail is ignored");
+
+    stratus::SamplerDesc split = nearest;
+    split.magFilter = stratus::Filter::Linear;
+    const auto sharpFar = context.device.createSampler(split);
+    split = nearest;
+    split.minFilter = stratus::Filter::Linear;
+    const auto sharpNear = context.device.createSampler(split);
+    const auto checker = [&](uint32_t side) {
+        Image texels;
+        for (uint32_t y = 0; y < side; ++y)
+            for (uint32_t x = 0; x < side; ++x)
+                append(texels, (x + y) % 2 == 0 ? kPackedBlack : kPackedWhite);
+        return context.device.createTexture({.width = side, .height = side, .data = texels});
+    };
+    const auto small = checker(2);
+    const auto large = checker(kSize * 2);
+    const auto blended = [&](stratus::TextureHandle from, stratus::SamplerHandle with) {
+        const int red = sample(context, from, with, {kImplicitLod, 1.0f})[0];
+        return red > kTolerance && red < 255 - kTolerance;
+    };
+    context.expect(blended(small, sharpFar) && !blended(small, sharpNear),
+                   "magnification filter is ignored");
+    context.expect(blended(large, sharpNear) && !blended(large, sharpFar),
+                   "minification filter is ignored");
+    context.device.destroy(small);
+    context.device.destroy(large);
+    context.device.destroy(sharpFar);
+    context.device.destroy(sharpNear);
 
     stratus::SamplerDesc anisotropic;
     anisotropic.maxAnisotropy = 16.0f;
@@ -678,7 +707,8 @@ void testDestroyInFlight(Context& context) {
     for (int round = 0; round < kRounds; ++round) {
         const auto texture = context.device.createTexture(
             {.width = 1, .height = 1, .data = std::as_bytes(std::span(&kPackedRed, 1))});
-        const auto sampler = context.device.createSampler({.filter = stratus::Filter::Nearest});
+        const auto sampler = context.device.createSampler(
+            {.minFilter = stratus::Filter::Nearest, .magFilter = stratus::Filter::Nearest});
         const auto buffer = context.device.createBuffer({std::as_bytes(std::span(kWords))});
         const auto pipeline =
             context.device.createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
@@ -993,8 +1023,9 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
                                               "test_sample.frag.spv", "psMain");
     context.pipeline = device->createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
     context.target = device->createTexture({.width = kSize, .height = kSize, .renderTarget = true});
-    context.nearest = device->createSampler(
-        {.filter = stratus::Filter::Nearest, .mipFilter = stratus::Filter::Nearest});
+    context.nearest = device->createSampler({.minFilter = stratus::Filter::Nearest,
+                                             .magFilter = stratus::Filter::Nearest,
+                                             .mipFilter = stratus::Filter::Nearest});
     context.expect(context.pipeline && context.target && context.nearest,
                    "could not create the scene");
     if (!context.passed) return false;
