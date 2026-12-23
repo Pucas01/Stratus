@@ -24,20 +24,41 @@ bool OpenGLDevice::createDefaultResources() {
     return m_defaultTexture && m_defaultTextureArray && m_defaultSampler && m_defaultBuffer;
 }
 
+BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const void* data,
+                                          bool transient) {
+    GLuint buffer = 0;
+    m_gl.GenBuffers(1, &buffer);
+    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    m_gl.BufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
+                    transient ? GL_STREAM_DRAW : GL_STATIC_DRAW);
+
+    const uint32_t id = m_nextId++;
+    m_buffers.emplace(id, Buffer{buffer, usage, size, transient});
+    return {id};
+}
+
 BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
     if (desc.data.empty()) {
         logging::error("gl", "buffer is empty");
         return {};
     }
-    GLuint buffer = 0;
-    m_gl.GenBuffers(1, &buffer);
-    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-    m_gl.BufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(desc.data.size()),
-                    desc.data.data(), GL_STATIC_DRAW);
+    return allocateBuffer(desc.data.size(), desc.usage, desc.data.data(), false);
+}
 
-    const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, Buffer{buffer, desc.usage});
-    return {id};
+BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
+    if (!m_recording || data.empty()) {
+        logging::error("gl", "transient data needs a frame and at least one byte");
+        return {};
+    }
+    const BufferSlice slice =
+        m_transient[m_frameIndex].reserve(usage, data.size(), [&](size_t capacity) {
+            return allocateBuffer(capacity, usage, nullptr, true);
+        });
+    if (!slice) return {};
+    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_buffers.at(slice.buffer.id).name);
+    m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(slice.offset),
+                       static_cast<GLsizeiptr>(data.size()), data.data());
+    return slice;
 }
 
 TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
@@ -215,7 +236,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 
 void OpenGLDevice::destroy(BufferHandle buffer) {
     auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end()) return;
+    if (found == m_buffers.end() || found->second.transient) return;
     m_gl.DeleteBuffers(1, &found->second.name);
     m_buffers.erase(found);
 }

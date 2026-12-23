@@ -2,6 +2,7 @@
 
 #include "platform/iplatform.h"
 #include "stratus/stratus.h"
+#include "transient_pool.h"
 
 #include <VkBootstrap.h>
 #include <vk_mem_alloc.h>
@@ -57,7 +58,8 @@ public:
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
-    void setBuffer(uint32_t slot, BufferHandle buffer) override;
+    void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
     void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
@@ -80,6 +82,8 @@ private:
         VkBuffer handle = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
         BufferUsage usage = BufferUsage::Storage;
+        size_t size = 0;
+        bool transient = false;
     };
 
     struct Texture {
@@ -115,6 +119,7 @@ private:
     void resetBindings();
     bool flushBindings();
     bool prepareDraw();
+    BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
     VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
     void writeSet(uint32_t group, VkDescriptorSet set);
     bool createAllocator();
@@ -142,6 +147,7 @@ private:
     std::vector<VkSemaphore> m_renderFinished;
     std::array<Frame, kFramesInFlight> m_frames{};
     uint32_t m_frameIndex = 0;
+    std::array<TransientPool, kFramesInFlight> m_transient;
     uint32_t m_imageIndex = 0;
     VkImageLayout m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool m_swapchainDirty = false;
@@ -159,6 +165,7 @@ private:
     std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
     std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
     std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
+    std::array<uint32_t, kMaxBufferSlots> m_boundOffsets{};
     std::array<bool, kBindGroupCount> m_dirtyGroups{};
     TextureHandle m_defaultTexture;
     SamplerHandle m_defaultSampler;

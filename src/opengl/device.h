@@ -4,6 +4,7 @@
 #include "opengl/translate.h"
 #include "platform/gl_context.h"
 #include "stratus/stratus.h"
+#include "transient_pool.h"
 
 #include <array>
 #include <memory>
@@ -12,6 +13,8 @@
 #include <vector>
 
 namespace stratus::opengl {
+
+inline constexpr uint32_t kFramesInFlight = 2;
 
 class OpenGLDevice final : public Device, public CommandList {
 public:
@@ -41,7 +44,8 @@ public:
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
-    void setBuffer(uint32_t slot, BufferHandle buffer) override;
+    void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
     void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
@@ -62,6 +66,8 @@ private:
     struct Buffer {
         GLuint name = 0;
         BufferUsage usage = BufferUsage::Storage;
+        size_t size = 0;
+        bool transient = false;
     };
 
     struct VertexBinding {
@@ -89,6 +95,7 @@ private:
     bool init(const DeviceDesc& desc);
     bool createDefaultResources();
     bool resizeBackbuffer();
+    BufferHandle allocateBuffer(size_t size, BufferUsage usage, const void* data, bool transient);
     void bindSamplers(const Pipeline& pipeline);
     void bindBuffers();
     const Pipeline* prepareDraw(uint32_t firstInstance);
@@ -105,6 +112,8 @@ private:
     uint32_t m_height = 0;
     bool m_backbufferDirty = true;
     bool m_recording = false;
+    uint32_t m_frameIndex = 0;
+    std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<VertexBinding, kMaxVertexBuffers> m_vertexBindings{};
     VertexBinding m_indexBinding;
     IndexType m_indexType = IndexType::Uint16;
@@ -118,6 +127,7 @@ private:
     std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
     std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
     std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
+    std::array<uint32_t, kMaxBufferSlots> m_boundOffsets{};
     TextureHandle m_defaultTexture;
     TextureHandle m_defaultTextureArray;
     SamplerHandle m_defaultSampler;

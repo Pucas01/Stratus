@@ -74,6 +74,7 @@ enum class VertexFormat {
 
 inline constexpr uint32_t kMaxVertexBuffers = 4;
 inline constexpr uint32_t kMaxVertexAttributes = 16;
+inline constexpr uint32_t kStorageOffsetAlignment = 256;
 inline constexpr uint32_t kMaxConstantBytes = 128;
 inline constexpr uint32_t kMaxTextureSlots = 8;
 inline constexpr uint32_t kMaxSamplerSlots = 8;
@@ -102,6 +103,12 @@ struct TextureHandle {
 struct SamplerHandle {
     uint32_t id = 0;
     explicit operator bool() const { return id != 0; }
+};
+
+struct BufferSlice {
+    BufferHandle buffer;
+    uint32_t offset = 0;
+    explicit operator bool() const { return static_cast<bool>(buffer); }
 };
 
 struct Color {
@@ -181,7 +188,8 @@ public:
     virtual void setPipeline(PipelineHandle pipeline) = 0;
     virtual void setTexture(uint32_t slot, TextureHandle texture) = 0;
     virtual void setSampler(uint32_t slot, SamplerHandle sampler) = 0;
-    virtual void setBuffer(uint32_t slot, BufferHandle buffer) = 0;
+    virtual void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
+    virtual BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) = 0;
     virtual void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
     virtual void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset = 0) = 0;
     virtual void setConstants(std::span<const std::byte> data) = 0;

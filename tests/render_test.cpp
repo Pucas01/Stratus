@@ -73,6 +73,8 @@ constexpr std::array<std::array<float, 2>, 3> kMeshOffsets{{
 
 constexpr uint32_t kFirstIndex = 3;
 constexpr int32_t kVertexOffset = 1;
+constexpr int kStreamFrames = 5;
+constexpr size_t kLargeIndexCount = 3 * 1024 * 1024;
 
 struct Scene {
     stratus::PipelineHandle triangle;
@@ -181,6 +183,37 @@ bool expect(bool condition, const char* backend, const char* what) {
     return condition;
 }
 
+void drawStreamed(stratus::CommandList& commands, const Scene& scene) {
+    const std::vector<uint16_t> largeIndices(kLargeIndexCount, 0);
+    commands.writeTransient(std::as_bytes(std::span(largeIndices)), stratus::BufferUsage::Index);
+
+    commands.setPipeline(scene.mesh);
+    const auto indices = commands.writeTransient(std::as_bytes(std::span(kMeshIndices)),
+                                                 stratus::BufferUsage::Index);
+    commands.setIndexBuffer(indices.buffer, stratus::IndexType::Uint16, indices.offset);
+    for (size_t instance = 1; instance < kMeshOffsets.size(); ++instance) {
+        const auto vertices = commands.writeTransient(std::as_bytes(std::span(kMeshVertices)),
+                                                      stratus::BufferUsage::Vertex);
+        const auto offset = commands.writeTransient(
+            std::as_bytes(std::span(&kMeshOffsets[instance], 1)), stratus::BufferUsage::Vertex);
+        commands.setVertexBuffer(0, vertices.buffer, vertices.offset);
+        commands.setVertexBuffer(1, offset.buffer, offset.offset);
+        commands.drawIndexed(6, 1, kFirstIndex, kVertexOffset);
+    }
+
+    std::array<Vertex, 3> small = kVertices;
+    for (Vertex& vertex : small) {
+        vertex.position[0] *= 0.5f;
+        vertex.position[1] *= 0.5f;
+    }
+    commands.writeTransient(std::as_bytes(std::span(kVertices)), stratus::BufferUsage::Storage);
+    const auto storage =
+        commands.writeTransient(std::as_bytes(std::span(small)), stratus::BufferUsage::Storage);
+    commands.setPipeline(scene.triangle);
+    commands.setBuffer(0, storage.buffer, storage.offset);
+    commands.draw(3);
+}
+
 bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>& images) {
     Scene scene;
     if (!expect(createScene(device, scene), backend, "could not create the scene")) return false;
@@ -284,6 +317,25 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
                      "second instance is missing");
     passed &= expect(pixelAt(image, kSize / 2, kSize / 2) == pixelAt(image, 0, 0), backend,
                      "first instance was not skipped");
+    images.push_back(image);
+
+    for (int frame = 0; frame < kStreamFrames; ++frame) {
+        passed &= expect(render(
+                             device, scene.first,
+                             [&](stratus::CommandList& commands) {
+                                 commands.beginRenderPass({.target = scene.first});
+                                 drawStreamed(commands, scene);
+                                 commands.endRenderPass();
+                             },
+                             image),
+                         backend, "streamed geometry did not render");
+        passed &= expect(pixelAt(image, kNear, kNear)[1] > 0 && pixelAt(image, kFar, kFar)[1] > 0,
+                         backend, "streamed quads overwrote each other");
+        passed &= expect(pixelAt(image, kSize / 2, kSize * 9 / 20) != pixelAt(image, 0, 0), backend,
+                         "streamed storage buffer offset is wrong");
+        passed &= expect(pixelAt(image, kSize / 2, kSize / 4) == pixelAt(image, 0, 0), backend,
+                         "streamed storage buffer offset was ignored");
+    }
     images.push_back(image);
 
     device.waitIdle();

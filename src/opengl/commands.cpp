@@ -42,6 +42,8 @@ CommandList* OpenGLDevice::beginFrame() {
     m_boundTextures.fill(0);
     m_boundSamplers.fill(0);
     m_boundBuffers.fill(0);
+    m_boundOffsets.fill(0);
+    m_transient[m_frameIndex].reset();
     m_vertexBindings.fill({});
     m_indexBinding = {};
     return this;
@@ -101,8 +103,16 @@ void OpenGLDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
     if (slot < kMaxSamplerSlots) m_boundSamplers[slot] = sampler.id;
 }
 
-void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer) {
-    if (slot < kMaxBufferSlots) m_boundBuffers[slot] = buffer.id;
+void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    if (slot >= kMaxBufferSlots) return;
+    const auto found = m_buffers.find(buffer.id);
+    if (offset % kStorageOffsetAlignment != 0 ||
+        (found != m_buffers.end() && offset >= found->second.size)) {
+        logging::error("gl", "storage buffer offset is out of range or not aligned");
+        return;
+    }
+    m_boundBuffers[slot] = buffer.id;
+    m_boundOffsets[slot] = offset;
 }
 
 void OpenGLDevice::setConstants(std::span<const std::byte> data) {
@@ -132,9 +142,14 @@ void OpenGLDevice::bindBuffers() {
     m_gl.BindBufferBase(GL_UNIFORM_BUFFER, kConstantBinding, m_constantBuffer);
     for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
         auto buffer = m_buffers.find(m_boundBuffers[slot]);
-        if (buffer == m_buffers.end() || buffer->second.usage != BufferUsage::Storage)
+        size_t offset = m_boundOffsets[slot];
+        if (buffer == m_buffers.end() || buffer->second.usage != BufferUsage::Storage) {
             buffer = m_buffers.find(m_defaultBuffer.id);
-        m_gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, buffer->second.name);
+            offset = 0;
+        }
+        m_gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, buffer->second.name,
+                             static_cast<GLintptr>(offset),
+                             static_cast<GLsizeiptr>(buffer->second.size - offset));
     }
 }
 
@@ -229,6 +244,7 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
 
 void OpenGLDevice::endFrame() {
     m_recording = false;
+    m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
     if (m_headless) {
         m_gl.Flush();
         return;

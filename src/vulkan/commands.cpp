@@ -64,6 +64,7 @@ CommandList* VulkanDevice::beginFrame() {
     m_vertexSlots = 0;
     m_hasIndexBuffer = false;
     resetBindings();
+    m_transient[m_frameIndex].reset();
     return this;
 }
 

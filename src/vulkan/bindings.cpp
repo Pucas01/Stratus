@@ -1,4 +1,5 @@
 #include "device.h"
+#include "stratus/log.h"
 
 #include <algorithm>
 
@@ -60,6 +61,7 @@ void VulkanDevice::resetBindings() {
     m_boundTextures.fill(0);
     m_boundSamplers.fill(0);
     m_boundBuffers.fill(0);
+    m_boundOffsets.fill(0);
     m_dirtyGroups.fill(true);
 
     Frame& frame = m_frames[m_frameIndex];
@@ -80,9 +82,17 @@ void VulkanDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
     m_dirtyGroups[kSamplerGroup] = true;
 }
 
-void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer) {
-    if (slot >= kMaxBufferSlots || m_boundBuffers[slot] == buffer.id) return;
+void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    if (slot >= kMaxBufferSlots) return;
+    const auto found = m_buffers.find(buffer.id);
+    if (offset % kStorageOffsetAlignment != 0 ||
+        (found != m_buffers.end() && offset >= found->second.size)) {
+        logging::error("vk", "storage buffer offset is out of range or not aligned");
+        return;
+    }
+    if (m_boundBuffers[slot] == buffer.id && m_boundOffsets[slot] == offset) return;
     m_boundBuffers[slot] = buffer.id;
+    m_boundOffsets[slot] = offset;
     m_dirtyGroups[kBufferGroup] = true;
 }
 
@@ -142,9 +152,12 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set) {
             images[slot] = {found->second, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         } else {
             auto found = m_buffers.find(m_boundBuffers[slot]);
-            if (found == m_buffers.end() || found->second.usage != BufferUsage::Storage)
+            VkDeviceSize offset = m_boundOffsets[slot];
+            if (found == m_buffers.end() || found->second.usage != BufferUsage::Storage) {
                 found = m_buffers.find(m_defaultBuffer.id);
-            buffers[slot] = {found->second.handle, 0, VK_WHOLE_SIZE};
+                offset = 0;
+            }
+            buffers[slot] = {found->second.handle, offset, VK_WHOLE_SIZE};
         }
     }
 

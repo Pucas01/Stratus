@@ -20,45 +20,68 @@ VkFormat vertexFormat(VertexFormat format) {
 
 } // namespace
 
-BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
-    if (desc.data.empty()) {
-        logging::error("vk", "buffer is empty");
-        return {};
-    }
-
+BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool transient) {
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = desc.data.size();
-    bufferInfo.usage = desc.usage == BufferUsage::Vertex  ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-                       : desc.usage == BufferUsage::Index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                                                          : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.size = size;
+    bufferInfo.usage = usage == BufferUsage::Vertex  ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                       : usage == BufferUsage::Index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                                                     : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
     allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+    if (transient) allocationInfo.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
     Buffer buffer;
+    buffer.usage = usage;
+    buffer.size = size;
+    buffer.transient = transient;
     if (!check(vmaCreateBuffer(m_allocator, &bufferInfo, &allocationInfo, &buffer.handle,
                                &buffer.allocation, nullptr),
                "vmaCreateBuffer"))
         return {};
 
-    if (!check(vmaCopyMemoryToAllocation(m_allocator, desc.data.data(), buffer.allocation, 0,
-                                         desc.data.size()),
-               "vmaCopyMemoryToAllocation")) {
-        vmaDestroyBuffer(m_allocator, buffer.handle, buffer.allocation);
-        return {};
-    }
-
-    buffer.usage = desc.usage;
     const uint32_t id = m_nextId++;
     m_buffers.emplace(id, buffer);
     return {id};
 }
 
+BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
+    if (desc.data.empty()) {
+        logging::error("vk", "buffer is empty");
+        return {};
+    }
+    const BufferHandle handle = allocateBuffer(desc.data.size(), desc.usage, false);
+    if (!handle) return {};
+    if (!check(vmaCopyMemoryToAllocation(m_allocator, desc.data.data(),
+                                         m_buffers.at(handle.id).allocation, 0, desc.data.size()),
+               "vmaCopyMemoryToAllocation")) {
+        destroy(handle);
+        return {};
+    }
+    return handle;
+}
+
+BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
+    if (!m_recording || data.empty()) {
+        logging::error("vk", "transient data needs a frame and at least one byte");
+        return {};
+    }
+    const BufferSlice slice = m_transient[m_frameIndex].reserve(
+        usage, data.size(), [&](size_t capacity) { return allocateBuffer(capacity, usage, true); });
+    if (!slice) return {};
+    if (!check(vmaCopyMemoryToAllocation(m_allocator, data.data(),
+                                         m_buffers.at(slice.buffer.id).allocation, slice.offset,
+                                         data.size()),
+               "vmaCopyMemoryToAllocation"))
+        return {};
+    return slice;
+}
+
 void VulkanDevice::destroy(BufferHandle buffer) {
     auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end()) return;
+    if (found == m_buffers.end() || found->second.transient) return;
     vkDeviceWaitIdle(m_device.device);
     vmaDestroyBuffer(m_allocator, found->second.handle, found->second.allocation);
     m_buffers.erase(found);
