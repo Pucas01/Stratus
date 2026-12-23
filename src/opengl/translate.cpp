@@ -13,6 +13,7 @@ constexpr uint32_t kEsVersion = 320;
 constexpr uint32_t kTextureSet = 0;
 constexpr uint32_t kSamplerSet = 1;
 constexpr uint32_t kBufferSet = 2;
+constexpr uint32_t kUniformSet = 3;
 
 bool slotOf(const spirv_cross::Compiler& compiler, spirv_cross::ID id, uint32_t set, uint32_t slots,
             uint32_t& slot) {
@@ -26,9 +27,13 @@ bool slotOf(const spirv_cross::Compiler& compiler, spirv_cross::ID id, uint32_t 
 
 bool bindBuffers(spirv_cross::CompilerGLSL& compiler, const spirv_cross::ShaderResources& resources,
                  const std::string& stage) {
-    if (!resources.uniform_buffers.empty()) {
-        logging::error("gl", "uniform buffers are not supported yet");
-        return false;
+    for (const spirv_cross::Resource& buffer : resources.uniform_buffers) {
+        uint32_t slot = 0;
+        if (!slotOf(compiler, buffer.id, kUniformSet, kMaxUniformSlots, slot)) return false;
+        compiler.unset_decoration(buffer.id, spv::DecorationDescriptorSet);
+        compiler.set_decoration(buffer.id, spv::DecorationBinding, kUniformBindingBase + slot);
+        compiler.set_name(buffer.base_type_id,
+                          "Stratus" + stage + "Uniform" + std::to_string(slot));
     }
     for (const spirv_cross::Resource& buffer : resources.storage_buffers) {
         uint32_t slot = 0;

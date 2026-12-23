@@ -2,6 +2,8 @@
 #include "platform/platform_factory.h"
 #include "stratus/log.h"
 
+#include <algorithm>
+
 namespace stratus::vulkan {
 
 namespace {
@@ -99,6 +101,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     if (physical.value().enable_features_if_present(anisotropy))
         m_maxAnisotropy = limits.maxSamplerAnisotropy;
     m_maxLodBias = limits.maxSamplerLodBias;
+    m_maxUniformRange = std::min<size_t>(limits.maxUniformBufferRange, kMaxUniformBytes);
     m_adapterName = physical.value().name;
     logging::info("vk", "using %s", m_adapterName.c_str());
 

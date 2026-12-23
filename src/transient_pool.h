@@ -10,7 +10,7 @@ namespace stratus {
 
 inline constexpr size_t kTransientChunkBytes = 4 * 1024 * 1024;
 inline constexpr size_t kTransientAlignment = 16;
-inline constexpr size_t kBufferUsageCount = 3;
+inline constexpr size_t kBufferUsageCount = 4;
 
 class TransientPool {
 public:
@@ -22,8 +22,9 @@ public:
 
     template <typename CreateChunk>
     BufferSlice reserve(BufferUsage usage, size_t size, CreateChunk&& createChunk) {
-        const size_t alignment =
-            usage == BufferUsage::Storage ? kStorageOffsetAlignment : kTransientAlignment;
+        const size_t alignment = usage == BufferUsage::Storage   ? kStorageOffsetAlignment
+                                 : usage == BufferUsage::Uniform ? kUniformOffsetAlignment
+                                                                 : kTransientAlignment;
         std::vector<Chunk>& chunks = m_chunks[static_cast<size_t>(usage)];
         for (Chunk& chunk : chunks) {
             const size_t offset = (chunk.used + alignment - 1) / alignment * alignment;

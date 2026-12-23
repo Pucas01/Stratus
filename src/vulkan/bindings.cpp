@@ -15,6 +15,7 @@ constexpr std::array<GroupInfo, kBindGroupCount> kGroups{{
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxTextureSlots},
     {VK_DESCRIPTOR_TYPE_SAMPLER, kMaxSamplerSlots},
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxBufferSlots},
+    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxUniformSlots},
 }};
 
 constexpr std::array<std::byte, 16> kDefaultBytes{};
@@ -54,7 +55,9 @@ bool VulkanDevice::createDefaultResources() {
         {.width = 1, .height = 1, .data = std::as_bytes(std::span(&kOpaqueWhite, 1))});
     m_defaultSampler = createSampler({});
     m_defaultBuffer = createBuffer({kDefaultBytes});
-    return m_defaultTexture && m_defaultSampler && m_defaultBuffer;
+    const std::vector<std::byte> zeros(kMaxUniformBytes);
+    m_defaultUniform = createBuffer({zeros, BufferUsage::Uniform});
+    return m_defaultTexture && m_defaultSampler && m_defaultBuffer && m_defaultUniform;
 }
 
 void VulkanDevice::resetBindings() {
@@ -62,6 +65,8 @@ void VulkanDevice::resetBindings() {
     m_boundSamplers.fill(0);
     m_boundBuffers.fill(0);
     m_boundOffsets.fill(0);
+    m_boundUniforms.fill(0);
+    m_boundUniformOffsets.fill(0);
     m_dirtyGroups.fill(true);
 
     Frame& frame = m_frames[m_frameIndex];
@@ -94,6 +99,20 @@ void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
     m_boundBuffers[slot] = buffer.id;
     m_boundOffsets[slot] = offset;
     m_dirtyGroups[kBufferGroup] = true;
+}
+
+void VulkanDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    if (slot >= kMaxUniformSlots) return;
+    const auto found = m_buffers.find(buffer.id);
+    if (offset % kUniformOffsetAlignment != 0 ||
+        (found != m_buffers.end() && offset >= found->second.size)) {
+        logging::error("vk", "uniform buffer offset is out of range or not aligned");
+        return;
+    }
+    if (m_boundUniforms[slot] == buffer.id && m_boundUniformOffsets[slot] == offset) return;
+    m_boundUniforms[slot] = buffer.id;
+    m_boundUniformOffsets[slot] = offset;
+    m_dirtyGroups[kUniformGroup] = true;
 }
 
 VkDescriptorSet VulkanDevice::allocateSet(VkDescriptorSetLayout layout) {
@@ -136,7 +155,7 @@ VkDescriptorSet VulkanDevice::allocateSet(VkDescriptorSetLayout layout) {
 
 void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set) {
     std::array<VkDescriptorImageInfo, std::max(kMaxTextureSlots, kMaxSamplerSlots)> images{};
-    std::array<VkDescriptorBufferInfo, kMaxBufferSlots> buffers{};
+    std::array<VkDescriptorBufferInfo, std::max(kMaxBufferSlots, kMaxUniformSlots)> buffers{};
     const uint32_t slots = kGroups[group].slots;
 
     for (uint32_t slot = 0; slot < slots; ++slot) {
@@ -151,6 +170,16 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set) {
             auto found = m_samplers.find(m_boundSamplers[slot]);
             if (found == m_samplers.end()) found = m_samplers.find(m_defaultSampler.id);
             images[slot] = {found->second, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        } else if (group == kUniformGroup) {
+            auto found = m_buffers.find(m_boundUniforms[slot]);
+            VkDeviceSize offset = m_boundUniformOffsets[slot];
+            if (found == m_buffers.end() || found->second.usage != BufferUsage::Uniform) {
+                found = m_buffers.find(m_defaultUniform.id);
+                offset = 0;
+            }
+            buffers[slot] = {
+                found->second.handle, offset,
+                std::min<VkDeviceSize>(found->second.size - offset, m_maxUniformRange)};
         } else {
             auto found = m_buffers.find(m_boundBuffers[slot]);
             VkDeviceSize offset = m_boundOffsets[slot];
@@ -169,8 +198,9 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set) {
     write.descriptorCount = 1;
     for (uint32_t slot = 0; slot < slots; ++slot) {
         write.dstBinding = slot;
-        write.pImageInfo = group == kBufferGroup ? nullptr : &images[slot];
-        write.pBufferInfo = group == kBufferGroup ? &buffers[slot] : nullptr;
+        const bool buffer = group == kBufferGroup || group == kUniformGroup;
+        write.pImageInfo = buffer ? nullptr : &images[slot];
+        write.pBufferInfo = buffer ? &buffers[slot] : nullptr;
         vkUpdateDescriptorSets(m_device.device, 1, &write, 0, nullptr);
     }
 }

@@ -53,6 +53,7 @@ public:
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
     void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
     void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
@@ -169,10 +170,14 @@ private:
     std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
     std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
     std::array<uint32_t, kMaxBufferSlots> m_boundOffsets{};
+    std::array<uint32_t, kMaxUniformSlots> m_boundUniforms{};
+    std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
+    size_t m_maxUniformRange = 0;
     TextureHandle m_defaultTexture;
     TextureHandle m_defaultTextureArray;
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
+    BufferHandle m_defaultUniform;
     std::unordered_map<uint32_t, Texture> m_textures;
     std::unordered_map<uint32_t, GLuint> m_samplers;
     std::unordered_map<uint32_t, Buffer> m_buffers;

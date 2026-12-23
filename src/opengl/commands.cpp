@@ -60,6 +60,8 @@ CommandList* OpenGLDevice::beginFrame() {
     m_boundSamplers.fill(0);
     m_boundBuffers.fill(0);
     m_boundOffsets.fill(0);
+    m_boundUniforms.fill(0);
+    m_boundUniformOffsets.fill(0);
     m_transient[m_frameIndex].reset();
     m_vertexBindings.fill({});
     m_indexBinding = {};
@@ -212,6 +214,18 @@ void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
     m_boundOffsets[slot] = offset;
 }
 
+void OpenGLDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    if (slot >= kMaxUniformSlots) return;
+    const auto found = m_buffers.find(buffer.id);
+    if (offset % kUniformOffsetAlignment != 0 ||
+        (found != m_buffers.end() && offset >= found->second.size)) {
+        logging::error("gl", "uniform buffer offset is out of range or not aligned");
+        return;
+    }
+    m_boundUniforms[slot] = buffer.id;
+    m_boundUniformOffsets[slot] = offset;
+}
+
 void OpenGLDevice::setConstants(std::span<const std::byte> data) {
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
@@ -255,6 +269,17 @@ void OpenGLDevice::bindBuffers() {
         m_gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, buffer->second.name,
                              static_cast<GLintptr>(offset),
                              static_cast<GLsizeiptr>(buffer->second.size - offset));
+    }
+    for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
+        auto buffer = m_buffers.find(m_boundUniforms[slot]);
+        size_t offset = m_boundUniformOffsets[slot];
+        if (buffer == m_buffers.end() || buffer->second.usage != BufferUsage::Uniform) {
+            buffer = m_buffers.find(m_defaultUniform.id);
+            offset = 0;
+        }
+        const size_t size = std::min(buffer->second.size - offset, m_maxUniformRange);
+        m_gl.BindBufferRange(GL_UNIFORM_BUFFER, kUniformBindingBase + slot, buffer->second.name,
+                             static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size));
     }
 }
 

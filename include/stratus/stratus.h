@@ -95,6 +95,7 @@ enum class BufferUsage {
     Storage,
     Vertex,
     Index,
+    Uniform,
 };
 
 enum class IndexType {
@@ -178,6 +179,9 @@ inline constexpr uint32_t kMaxConstantBytes = 128;
 inline constexpr uint32_t kMaxTextureSlots = 8;
 inline constexpr uint32_t kMaxSamplerSlots = 8;
 inline constexpr uint32_t kMaxBufferSlots = 4;
+inline constexpr uint32_t kMaxUniformSlots = 8;
+inline constexpr uint32_t kMaxUniformBytes = 65536;
+inline constexpr uint32_t kUniformOffsetAlignment = 256;
 inline constexpr uint32_t kMaxColorTargets = 4;
 inline constexpr uint32_t kFullMipChain = 0;
 inline constexpr float kMaxLod = 1000.0f;
@@ -373,6 +377,7 @@ public:
     virtual void setTexture(uint32_t slot, TextureHandle texture) = 0;
     virtual void setSampler(uint32_t slot, SamplerHandle sampler) = 0;
     virtual void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
+    virtual void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
     virtual BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) = 0;
     virtual void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
     virtual void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset = 0) = 0;

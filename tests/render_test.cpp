@@ -524,6 +524,57 @@ bool runStateScenes(stratus::Device& device, const char* backend, const Scene& s
     return passed;
 }
 
+struct Placement {
+    std::array<float, 4> offset;
+};
+
+struct Palette {
+    std::array<std::array<float, 4>, 1024> colors;
+};
+
+bool runUniformScenes(stratus::Device& device, const char* backend, const Scene& scene,
+                      std::vector<Image>& images) {
+    const auto pipeline = loadPipeline(device, "uniform");
+    Palette palette{};
+    palette.colors.back() = {1.0f, 0.0f, 0.0f, 1.0f};
+    const auto stored =
+        device.createBuffer({std::as_bytes(std::span(&palette, 1)), stratus::BufferUsage::Uniform});
+    palette.colors.back() = {0.0f, 1.0f, 0.0f, 1.0f};
+    const Placement left{{-0.5f, 0.0f, 0.0f, 0.0f}};
+    const Placement right{{0.5f, 0.0f, 0.0f, 0.0f}};
+
+    Image image;
+    bool passed = expect(
+        render(
+            device, scene.first,
+            [&](stratus::CommandList& commands) {
+                const auto uniform = [&](const auto& value) {
+                    return commands.writeTransient(std::as_bytes(std::span(&value, 1)),
+                                                   stratus::BufferUsage::Uniform);
+                };
+                commands.beginRenderPass({.target = scene.first, .clearColor = {0, 0, 1, 1}});
+                commands.setPipeline(pipeline);
+                const auto first = uniform(left);
+                commands.setUniformBuffer(0, first.buffer, first.offset);
+                commands.setUniformBuffer(5, stored);
+                commands.draw(6);
+                const auto second = uniform(right);
+                const auto colors = uniform(palette);
+                commands.setUniformBuffer(0, second.buffer, second.offset);
+                commands.setUniformBuffer(5, colors.buffer, colors.offset);
+                commands.draw(6);
+                commands.endRenderPass();
+            },
+            image),
+        backend, "uniform buffer scene did not render");
+    passed &= expect(pixelAt(image, kSize / 4, kSize / 2) == kRed &&
+                         pixelAt(image, kSize * 3 / 4, kSize / 2) == kGreen &&
+                         pixelAt(image, kSize / 2, kSize / 8) == kBlue,
+                     backend, "uniform buffers are wrong");
+    images.push_back(image);
+    return pipeline && stored && passed;
+}
+
 bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>& images) {
     Scene scene;
     if (!expect(createScene(device, scene), backend, "could not create the scene")) return false;
@@ -650,6 +701,7 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
 
     passed &= runStateScenes(device, backend, scene, images);
     passed &= runRasterScenes(device, backend, scene, images);
+    passed &= runUniformScenes(device, backend, scene, images);
 
     device.waitIdle();
     return passed;

@@ -73,9 +73,10 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = size;
-    bufferInfo.usage = usage == BufferUsage::Vertex  ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-                       : usage == BufferUsage::Index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-                                                     : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.usage = usage == BufferUsage::Vertex    ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                       : usage == BufferUsage::Index   ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                       : usage == BufferUsage::Uniform ? VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+                                                       : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (staging) bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
     VmaAllocationCreateInfo allocationInfo{};

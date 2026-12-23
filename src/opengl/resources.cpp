@@ -95,8 +95,10 @@ bool OpenGLDevice::createDefaultResources() {
     m_defaultSampler = createSampler({});
     m_nearestSampler = createSampler({.filter = Filter::Nearest, .mipFilter = Filter::Nearest});
     m_defaultBuffer = createBuffer({kDefaultBytes});
+    const std::vector<std::byte> zeros(kMaxUniformBytes);
+    m_defaultUniform = createBuffer({zeros, BufferUsage::Uniform});
     return m_defaultTexture && m_defaultTextureArray && m_defaultSampler && m_nearestSampler &&
-           m_defaultBuffer;
+           m_defaultBuffer && m_defaultUniform;
 }
 
 BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const void* data,

@@ -8,6 +8,7 @@
 namespace stratus::opengl {
 
 inline constexpr uint32_t kConstantBinding = 0;
+inline constexpr uint32_t kUniformBindingBase = 1;
 
 struct SamplerBinding {
     std::string name;

@@ -2,6 +2,7 @@
 #include "platform/platform_factory.h"
 #include "stratus/log.h"
 
+#include <algorithm>
 #include <string_view>
 
 namespace stratus::opengl {
@@ -54,6 +55,9 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         m_gl.DebugMessageCallback(logMessage, nullptr);
     }
     queryExtensions();
+    GLint uniformRange = 0;
+    m_gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &uniformRange);
+    m_maxUniformRange = std::min<size_t>(static_cast<size_t>(uniformRange), kMaxUniformBytes);
     m_gl.Disable(GL_DITHER);
 #if defined(GL_PROGRAM_POINT_SIZE)
     if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);
