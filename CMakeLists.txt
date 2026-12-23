@@ -18,10 +18,28 @@ else()
 endif()
 option(STRATUS_SLANG "Compile shader source at runtime with Slang" ${slang_default})
 
-find_package(Vulkan REQUIRED)
 find_package(Threads REQUIRED)
 
 include(FetchContent)
+if(NOT TARGET Vulkan::Headers)
+    FetchContent_Declare(Vulkan-Headers
+        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers
+        GIT_TAG vulkan-sdk-1.4.363.0
+        GIT_SHALLOW ON
+        SYSTEM)
+    FetchContent_MakeAvailable(Vulkan-Headers)
+endif()
+
+set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
+set(VOLK_NAMESPACE ON CACHE BOOL "" FORCE)
+FetchContent_Declare(volk
+    GIT_REPOSITORY https://github.com/zeux/volk
+    GIT_TAG vulkan-sdk-1.4.363.0
+    GIT_SHALLOW ON
+    SYSTEM)
+FetchContent_MakeAvailable(volk)
+target_link_libraries(volk PUBLIC Vulkan::Headers)
+
 FetchContent_Declare(vk-bootstrap
     GIT_REPOSITORY https://github.com/charles-lunarg/vk-bootstrap
     GIT_TAG v1.4.363
@@ -78,8 +96,10 @@ add_library(stratus STATIC
 add_library(stratus::stratus ALIAS stratus)
 
 target_include_directories(stratus PUBLIC include PRIVATE src)
-target_link_libraries(stratus PRIVATE Vulkan::Vulkan vk-bootstrap::vk-bootstrap
+target_link_libraries(stratus PRIVATE volk::volk vk-bootstrap::vk-bootstrap
     GPUOpen::VulkanMemoryAllocator)
+target_compile_definitions(stratus PRIVATE
+    VK_NO_PROTOTYPES VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
 
 include(cmake/Slang.cmake)
 target_compile_definitions(stratus PRIVATE STRATUS_SLANG_VERSION="${STRATUS_SLANG_VERSION}")

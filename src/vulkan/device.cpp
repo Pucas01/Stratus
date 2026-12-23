@@ -47,7 +47,12 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_requestedExtent = {desc.width, desc.height};
     m_vsync = desc.vsync;
 
-    vkb::InstanceBuilder instanceBuilder;
+    if (volkInitialize() != VK_SUCCESS) {
+        logging::error("vk", "no Vulkan loader found");
+        return false;
+    }
+
+    vkb::InstanceBuilder instanceBuilder(vkGetInstanceProcAddr);
     instanceBuilder.set_engine_name("Stratus").require_api_version(1, 3, 0);
     if (m_headless)
         instanceBuilder.set_headless();
@@ -63,6 +68,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         return false;
     }
     m_instance = instance.value();
+    volkLoadInstance(m_instance.instance);
 
     if (!m_headless) {
         m_surface = m_platform->createVulkanSurface(m_instance.instance, desc.window);
@@ -155,6 +161,10 @@ bool VulkanDevice::createAllocator() {
     info.physicalDevice = m_device.physical_device.physical_device;
     info.device = m_device.device;
     info.vulkanApiVersion = VK_API_VERSION_1_3;
+    VmaVulkanFunctions functions{};
+    functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+    functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
+    info.pVulkanFunctions = &functions;
     return check(vmaCreateAllocator(&info, &m_allocator), "vmaCreateAllocator");
 }
 

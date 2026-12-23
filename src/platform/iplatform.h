@@ -3,7 +3,7 @@
 #include "platform/gl_context.h"
 #include "stratus/stratus.h"
 
-#include <vulkan/vulkan.h>
+#include <volk.h>
 
 #include <memory>
 

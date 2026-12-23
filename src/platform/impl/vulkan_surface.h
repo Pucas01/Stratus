@@ -2,7 +2,7 @@
 
 #include "stratus/log.h"
 
-#include <vulkan/vulkan.h>
+#include <volk.h>
 
 namespace stratus::platform::impl {
 
