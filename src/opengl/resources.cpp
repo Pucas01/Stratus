@@ -9,7 +9,6 @@
 namespace stratus::opengl {
 namespace {
 
-constexpr uint32_t kBytesPerPixel = 4;
 constexpr GLenum kCompressedBc1 = 0x83F1;
 constexpr GLenum kCompressedBc3 = 0x83F3;
 constexpr GLenum kCompressedBc7 = 0x8E8C;

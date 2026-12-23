@@ -33,7 +33,7 @@ FetchContent_Declare(VulkanMemoryAllocator
     SYSTEM)
 FetchContent_MakeAvailable(vk-bootstrap VulkanMemoryAllocator)
 
-if(STRATUS_OPENGL)
+if(STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl)
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)

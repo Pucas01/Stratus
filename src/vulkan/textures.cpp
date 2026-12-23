@@ -7,8 +7,6 @@
 namespace stratus::vulkan {
 namespace {
 
-constexpr uint32_t kBytesPerPixel = 4;
-
 void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
                 VkImageLayout to, VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT,
                 uint32_t baseLevel = 0, uint32_t levels = 1) {
