@@ -103,6 +103,35 @@ size_t textureDataBytes(const TextureShape& shape, uint32_t levels) {
     return total;
 }
 
+bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const TextureShape& target,
+                 const char* tag, Rect& from, Rect& to) {
+    const auto resolve = [](Rect area, const TextureShape& shape, Rect& result) {
+        if (area.width == 0 && area.height == 0) area = {0, 0, shape.width, shape.height};
+        result = area;
+        return area.x >= 0 && area.y >= 0 && area.width != 0 && area.height != 0 &&
+               int64_t{area.x} + area.width <= shape.width &&
+               int64_t{area.y} + area.height <= shape.height;
+    };
+    if (!resolve(desc.sourceArea, source, from) || !resolve(desc.targetArea, target, to)) {
+        logging::error(tag, "blit area is out of bounds");
+        return false;
+    }
+    if (source.layers != 1 || isCompressed(source.format)) {
+        logging::error(tag, "only uncompressed 2D textures can be copied");
+        return false;
+    }
+    if (isDepth(source.format) || isDepth(target.format)) {
+        const bool whole = from.width == source.width && from.height == source.height &&
+                           to.width == target.width && to.height == target.height;
+        if (source.format != target.format || source.width != target.width ||
+            source.height != target.height || !whole || desc.flipX || desc.flipY) {
+            logging::error(tag, "depth is copied whole, between textures of one format and size");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape) {
     const bool array = desc.type == TextureType::Texture2DArray;
     const bool depth = isDepth(desc.format);

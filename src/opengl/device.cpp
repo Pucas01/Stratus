@@ -71,6 +71,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     m_gl.BufferData(GL_UNIFORM_BUFFER, kMaxConstantBytes, nullptr, GL_DYNAMIC_DRAW);
     m_gl.GenFramebuffers(1, &m_framebuffer);
     m_gl.GenRenderbuffers(1, &m_colorBuffer);
+    m_gl.GenFramebuffers(2, m_copyFramebuffers.data());
 
     logging::info("gl", "using %s", m_adapterName.c_str());
 
@@ -96,6 +97,7 @@ OpenGLDevice::~OpenGLDevice() {
     m_gl.DeleteVertexArrays(1, &m_vertexArray);
     m_gl.DeleteRenderbuffers(1, &m_colorBuffer);
     m_gl.DeleteFramebuffers(1, &m_framebuffer);
+    m_gl.DeleteFramebuffers(2, m_copyFramebuffers.data());
 }
 
 void OpenGLDevice::waitIdle() {

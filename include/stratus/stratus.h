@@ -367,6 +367,16 @@ struct RenderPassDesc {
     std::span<const TextureHandle> extraTargets;
 };
 
+struct BlitDesc {
+    TextureHandle source;
+    TextureHandle target;
+    Rect sourceArea;
+    Rect targetArea;
+    Filter filter = Filter::Linear;
+    bool flipX = false;
+    bool flipY = false;
+};
+
 class CommandList {
 public:
     virtual ~CommandList() = default;
@@ -385,6 +395,7 @@ public:
     virtual void setStencilReference(uint8_t reference) = 0;
     virtual bool updateTexture(TextureHandle texture, const TextureRegion& region,
                                std::span<const std::byte> data) = 0;
+    virtual bool blit(const BlitDesc& desc) = 0;
     virtual void setViewport(const Viewport& viewport) = 0;
     virtual void setScissor(const Rect& scissor) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,

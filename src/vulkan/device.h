@@ -72,6 +72,7 @@ public:
     void setStencilReference(uint8_t reference) override;
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
+    bool blit(const BlitDesc& desc) override;
     void setViewport(const Viewport& viewport) override;
     void setScissor(const Rect& scissor) override;
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,

@@ -263,7 +263,7 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 
     VmaAllocationCreateInfo imageAllocation{};
     imageAllocation.usage = VMA_MEMORY_USAGE_AUTO;
@@ -345,9 +345,8 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (desc.generateMipmaps) imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (desc.renderTarget)
-        imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (!isCompressed(shape.format)) imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (desc.renderTarget) imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
     VmaAllocationCreateInfo imageAllocation{};
     imageAllocation.usage = VMA_MEMORY_USAGE_AUTO;
@@ -404,6 +403,78 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
     return {id};
+}
+
+bool VulkanDevice::blit(const BlitDesc& desc) {
+    const auto source = m_textures.find(desc.source.id);
+    const auto target = m_textures.find(desc.target.id);
+    const bool window = !desc.target;
+    if (!m_recording || m_inPass || source == m_textures.end() ||
+        (window ? m_headless
+                : target == m_textures.end() || !target->second.renderTarget ||
+                      desc.target.id == desc.source.id)) {
+        logging::error("vk", "a blit copies a texture into another render target, outside a pass");
+        return false;
+    }
+    const TextureShape windowShape{TextureFormat::RGBA8, m_swapchain.extent.width,
+                                   m_swapchain.extent.height};
+    const Texture& input = source->second;
+    const TextureShape& outputShape = window ? windowShape : target->second.shape;
+    Rect from;
+    Rect to;
+    if (!resolveBlit(desc, input.shape, outputShape, "vk", from, to)) return false;
+
+    const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
+    const bool depth = input.depth;
+    const VkImageAspectFlags aspects = depth ? depthAspects(depthFormatFor(input.shape.format))
+                                             : VkImageAspectFlags{VK_IMAGE_ASPECT_COLOR_BIT};
+    transition(commands, input.image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects);
+    VkImage output = VK_NULL_HANDLE;
+    if (window) {
+        transitionImage(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        output = m_images[m_imageIndex];
+    } else {
+        output = target->second.image;
+        transition(commands, output, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, aspects);
+    }
+
+    if (depth) {
+        VkImageCopy region{};
+        region.srcSubresource = {aspects, 0, 0, 1};
+        region.dstSubresource = {aspects, 0, 0, 1};
+        region.extent = {from.width, from.height, 1};
+        vkCmdCopyImage(commands, input.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    } else {
+        const auto corner = [](int64_t x, int64_t y) {
+            return VkOffset3D{static_cast<int32_t>(x), static_cast<int32_t>(y), 0};
+        };
+        VkImageBlit region{};
+        region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.srcOffsets[0] = corner(from.x, from.y);
+        region.srcOffsets[1] = corner(int64_t{from.x} + from.width, int64_t{from.y} + from.height);
+        region.srcOffsets[1].z = 1;
+        const int64_t right = int64_t{to.x} + to.width;
+        const int64_t bottom = int64_t{to.y} + to.height;
+        region.dstOffsets[0] = corner(desc.flipX ? right : to.x, desc.flipY ? bottom : to.y);
+        region.dstOffsets[1] = corner(desc.flipX ? to.x : right, desc.flipY ? to.y : bottom);
+        region.dstOffsets[1].z = 1;
+        const bool linear =
+            desc.filter == Filter::Linear && input.shape.format != TextureFormat::R32F;
+        vkCmdBlitImage(commands, input.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
+                       linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    }
+
+    transition(commands, input.image, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects);
+    if (!window)
+        transition(commands, output, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects);
+    return true;
 }
 
 bool VulkanDevice::updateTexture(TextureHandle texture, const TextureRegion& region,

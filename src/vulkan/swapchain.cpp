@@ -38,6 +38,7 @@ bool VulkanDevice::recreateSwapchain() {
     auto swapchain =
         vkb::SwapchainBuilder(m_device)
             .set_desired_extent(extent.width, extent.height)
+            .add_image_usage_flags(VK_IMAGE_USAGE_TRANSFER_DST_BIT)
             .set_desired_format({VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
             .set_desired_present_mode(m_vsync ? VK_PRESENT_MODE_FIFO_KHR
                                               : VK_PRESENT_MODE_MAILBOX_KHR)

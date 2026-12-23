@@ -36,6 +36,8 @@ bool isCompressed(TextureFormat format);
 uint32_t mipSize(uint32_t size, uint32_t level);
 size_t levelBytes(const TextureShape& shape, uint32_t level);
 size_t textureDataBytes(const TextureShape& shape, uint32_t levels);
+bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const TextureShape& target,
+                 const char* tag, Rect& from, Rect& to);
 bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape);
 bool validRegion(const TextureShape& shape, const TextureRegion& region, size_t bytes,
                  const char* tag);

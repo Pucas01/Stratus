@@ -520,6 +520,103 @@ void testSwizzle(Context& context) {
     context.expect(!target, "a swizzled render target passed");
 }
 
+void testBlit(Context& context) {
+    constexpr std::array<uint32_t, 4> kQuadrants{kPackedRed, kPackedGreen, kPackedBlue,
+                                                 kPackedWhite};
+    Image data;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x)
+            append(data, kQuadrants[(y / kHalf) * 2 + x / kHalf]);
+    const auto source =
+        context.device.createTexture({.width = kSize, .height = kSize, .data = data});
+    const auto copy =
+        context.device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
+
+    const auto run = [&](const stratus::BlitDesc& desc) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return Image{};
+        commands->beginRenderPass({.target = copy, .clearColor = {0, 0, 0, 1}});
+        commands->endRenderPass();
+        context.expect(commands->blit(desc), "blit failed");
+        context.device.endFrame();
+        Image image(static_cast<size_t>(kSize) * kSize * kBytesPerPixel);
+        context.expect(context.device.readTexture(copy, image), "could not read the copy");
+        return image;
+    };
+    const auto corners = [](const Image& image, const Pixel& topLeft, const Pixel& topRight,
+                            const Pixel& bottomLeft, const Pixel& bottomRight) {
+        constexpr uint32_t kNear = kSize / 4;
+        constexpr uint32_t kFar = kSize * 3 / 4;
+        return !image.empty() && matches(pixelAt(image, kNear, kNear), topLeft) &&
+               matches(pixelAt(image, kFar, kNear), topRight) &&
+               matches(pixelAt(image, kNear, kFar), bottomLeft) &&
+               matches(pixelAt(image, kFar, kFar), bottomRight);
+    };
+    constexpr Pixel kBlack{0, 0, 0, 255};
+
+    const stratus::BlitDesc whole{
+        .source = source, .target = copy, .filter = stratus::Filter::Nearest};
+    context.expect(corners(run(whole), kRed, kGreen, kBlue, kWhite), "whole blit is wrong");
+    stratus::BlitDesc changed = whole;
+    changed.flipX = true;
+    context.expect(corners(run(changed), kGreen, kRed, kWhite, kBlue), "mirrored blit is wrong");
+    changed = whole;
+    changed.flipY = true;
+    context.expect(corners(run(changed), kBlue, kWhite, kRed, kGreen), "flipped blit is wrong");
+    changed = whole;
+    changed.sourceArea = {kHalf, 0, kHalf, kHalf};
+    context.expect(corners(run(changed), kGreen, kGreen, kGreen, kGreen), "scaled blit is wrong");
+    changed = whole;
+    changed.sourceArea = {0, 0, kHalf, kHalf};
+    changed.targetArea = {0, kHalf, kHalf, kHalf};
+    context.expect(corners(run(changed), kBlack, kBlack, kRed, kBlack),
+                   "blit into an area is wrong");
+
+    const stratus::TextureDesc depthDesc{.format = stratus::TextureFormat::DepthStencil,
+                                         .width = kSize,
+                                         .height = kSize,
+                                         .renderTarget = true};
+    const auto depth = context.device.createTexture(depthDesc);
+    const auto depthCopy = context.device.createTexture(depthDesc);
+    if (stratus::CommandList* commands = context.device.beginFrame()) {
+        commands->beginRenderPass({.target = copy, .depthStencil = depth, .clearDepth = 0.5f});
+        commands->endRenderPass();
+        context.expect(commands->blit({.source = depth, .target = depthCopy}), "depth blit failed");
+        context.device.endFrame();
+    }
+    std::vector<float> values(static_cast<size_t>(kSize) * kSize);
+    context.expect(
+        context.device.readTexture(depthCopy, std::as_writable_bytes(std::span(values))) &&
+            std::abs(values.front() - 0.5f) < 0.001f && std::abs(values.back() - 0.5f) < 0.001f,
+        "copied depth is wrong");
+
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    bool outside = true;
+    bool self = true;
+    bool mixed = true;
+    bool window = true;
+    bool inPass = true;
+    if (stratus::CommandList* commands = context.device.beginFrame()) {
+        changed = whole;
+        changed.sourceArea = {kHalf, 0, kSize, kSize};
+        outside = commands->blit(changed);
+        self = commands->blit({.source = copy, .target = copy});
+        mixed = commands->blit({.source = depth, .target = copy});
+        window = commands->blit({.source = source});
+        commands->beginRenderPass({.target = context.target});
+        inPass = commands->blit(whole);
+        commands->endRenderPass();
+        context.device.endFrame();
+    }
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    context.expect(!outside && !self && !mixed && !window && !inPass, "bad blits passed");
+
+    context.device.destroy(depth);
+    context.device.destroy(depthCopy);
+    context.device.destroy(copy);
+    context.device.destroy(source);
+}
+
 void testRejected(Context& context) {
     stratus::logging::setMinLevel(stratus::LogLevel::Off);
     Image pixel;
@@ -575,6 +672,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testMultipleTargets(context);
     testFloatDepth(context);
     testSwizzle(context);
+    testBlit(context);
     testRejected(context);
     device->waitIdle();
     return context.passed;

@@ -162,6 +162,58 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     setScissor({0, 0, width, height});
 }
 
+bool OpenGLDevice::blit(const BlitDesc& desc) {
+    const auto source = m_textures.find(desc.source.id);
+    const auto target = m_textures.find(desc.target.id);
+    const bool window = !desc.target;
+    if (!m_recording || m_inPass || source == m_textures.end() ||
+        (window ? m_headless
+                : target == m_textures.end() ||
+                      (!target->second.framebuffer && !target->second.depth) ||
+                      desc.target.id == desc.source.id)) {
+        logging::error("gl", "a blit copies a texture into another render target, outside a pass");
+        return false;
+    }
+    const TextureShape windowShape{TextureFormat::RGBA8, m_width, m_height};
+    const Texture& input = source->second;
+    const TextureShape& outputShape = window ? windowShape : target->second.shape;
+    Rect from;
+    Rect to;
+    if (!resolveBlit(desc, input.shape, outputShape, "gl", from, to)) return false;
+
+    const GLenum attachment = !input.depth ? GL_COLOR_ATTACHMENT0
+                              : input.shape.format == TextureFormat::Depth32F
+                                  ? GL_DEPTH_ATTACHMENT
+                                  : GL_DEPTH_STENCIL_ATTACHMENT;
+    const GLbitfield bits = !input.depth ? GL_COLOR_BUFFER_BIT
+                            : input.shape.format == TextureFormat::Depth32F
+                                ? GL_DEPTH_BUFFER_BIT
+                                : GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+
+    m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_copyFramebuffers[0]);
+    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, input.name, 0);
+    m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, window ? m_framebuffer : m_copyFramebuffers[1]);
+    if (!window)
+        m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D,
+                                  target->second.name, 0);
+
+    m_gl.Disable(GL_SCISSOR_TEST);
+    if (!m_es) m_gl.Enable(GL_FRAMEBUFFER_SRGB);
+    const auto right = static_cast<GLint>(to.x + to.width);
+    const auto bottom = static_cast<GLint>(to.y + to.height);
+    const bool linear = !input.depth && desc.filter == Filter::Linear &&
+                        !(m_es && input.shape.format == TextureFormat::R32F);
+    m_gl.BlitFramebuffer(from.x, from.y, static_cast<GLint>(from.x + from.width),
+                         static_cast<GLint>(from.y + from.height), desc.flipX ? right : to.x,
+                         desc.flipY ? bottom : to.y, desc.flipX ? to.x : right,
+                         desc.flipY ? to.y : bottom, bits, linear ? GL_LINEAR : GL_NEAREST);
+    if (!m_es) m_gl.Disable(GL_FRAMEBUFFER_SRGB);
+
+    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
+    if (!window) m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0);
+    return true;
+}
+
 void OpenGLDevice::setViewport(const Viewport& viewport) {
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     m_gl.Viewport(static_cast<GLint>(viewport.x), static_cast<GLint>(viewport.y),
