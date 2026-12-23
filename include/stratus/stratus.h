@@ -53,6 +53,27 @@ enum class AddressMode {
     ClampToEdge,
 };
 
+enum class BufferUsage {
+    Storage,
+    Vertex,
+    Index,
+};
+
+enum class IndexType {
+    Uint16,
+    Uint32,
+};
+
+enum class VertexFormat {
+    Float,
+    Float2,
+    Float3,
+    Float4,
+    UByte4Norm,
+};
+
+inline constexpr uint32_t kMaxVertexBuffers = 4;
+inline constexpr uint32_t kMaxVertexAttributes = 16;
 inline constexpr uint32_t kMaxConstantBytes = 128;
 inline constexpr uint32_t kMaxTextureSlots = 8;
 inline constexpr uint32_t kMaxSamplerSlots = 8;
@@ -101,6 +122,7 @@ struct DeviceDesc {
 
 struct BufferDesc {
     std::span<const std::byte> data;
+    BufferUsage usage = BufferUsage::Storage;
 };
 
 struct TextureDesc {
@@ -124,10 +146,24 @@ struct ShaderDesc {
     const char* entryPoint = "main";
 };
 
+struct VertexBufferLayout {
+    uint32_t stride = 0;
+    bool perInstance = false;
+};
+
+struct VertexAttribute {
+    uint32_t location = 0;
+    uint32_t buffer = 0;
+    VertexFormat format = VertexFormat::Float4;
+    uint32_t offset = 0;
+};
+
 struct PipelineDesc {
     ShaderHandle vertex;
     ShaderHandle fragment;
     std::optional<TextureFormat> colorFormat;
+    std::span<const VertexBufferLayout> vertexBuffers;
+    std::span<const VertexAttribute> attributes;
 };
 
 struct RenderPassDesc {
@@ -146,9 +182,14 @@ public:
     virtual void setTexture(uint32_t slot, TextureHandle texture) = 0;
     virtual void setSampler(uint32_t slot, SamplerHandle sampler) = 0;
     virtual void setBuffer(uint32_t slot, BufferHandle buffer) = 0;
+    virtual void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
+    virtual void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset = 0) = 0;
     virtual void setConstants(std::span<const std::byte> data) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
                       uint32_t firstInstance = 0) = 0;
+    virtual void drawIndexed(uint32_t indexCount, uint32_t instanceCount = 1,
+                             uint32_t firstIndex = 0, int32_t vertexOffset = 0,
+                             uint32_t firstInstance = 0) = 0;
 };
 
 class Device {

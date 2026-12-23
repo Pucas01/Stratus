@@ -42,7 +42,11 @@ public:
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
     void setBuffer(uint32_t slot, BufferHandle buffer) override;
+    void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
+    void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                     int32_t vertexOffset, uint32_t firstInstance) override;
     void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
               uint32_t firstInstance) override;
 
@@ -53,6 +57,16 @@ private:
         GLuint framebuffer = 0;
         uint32_t width = 0;
         uint32_t height = 0;
+    };
+
+    struct Buffer {
+        GLuint name = 0;
+        BufferUsage usage = BufferUsage::Storage;
+    };
+
+    struct VertexBinding {
+        uint32_t buffer = 0;
+        uint32_t offset = 0;
     };
 
     struct Shader {
@@ -66,6 +80,8 @@ private:
         GLint baseInstance = -1;
         std::vector<SamplerBinding> samplers;
         bool drawsToTexture = false;
+        std::vector<VertexBufferLayout> vertexBuffers;
+        std::vector<VertexAttribute> attributes;
     };
 
     OpenGLDevice() = default;
@@ -75,6 +91,8 @@ private:
     bool resizeBackbuffer();
     void bindSamplers(const Pipeline& pipeline);
     void bindBuffers();
+    const Pipeline* prepareDraw(uint32_t firstInstance);
+    bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
 
     std::unique_ptr<platform::IGlContext> m_context;
     Functions m_gl;
@@ -87,6 +105,9 @@ private:
     uint32_t m_height = 0;
     bool m_backbufferDirty = true;
     bool m_recording = false;
+    std::array<VertexBinding, kMaxVertexBuffers> m_vertexBindings{};
+    VertexBinding m_indexBinding;
+    IndexType m_indexType = IndexType::Uint16;
     uint32_t m_target = 0;
     GLuint m_framebuffer = 0;
     GLuint m_colorBuffer = 0;
@@ -103,7 +124,7 @@ private:
     BufferHandle m_defaultBuffer;
     std::unordered_map<uint32_t, Texture> m_textures;
     std::unordered_map<uint32_t, GLuint> m_samplers;
-    std::unordered_map<uint32_t, GLuint> m_buffers;
+    std::unordered_map<uint32_t, Buffer> m_buffers;
     std::unordered_map<uint32_t, Shader> m_shaders;
     std::unordered_map<uint32_t, Pipeline> m_pipelines;
     uint32_t m_nextId = 1;

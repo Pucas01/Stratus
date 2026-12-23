@@ -58,7 +58,11 @@ public:
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
     void setBuffer(uint32_t slot, BufferHandle buffer) override;
+    void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
+    void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                     int32_t vertexOffset, uint32_t firstInstance) override;
     void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
               uint32_t firstInstance) override;
 
@@ -75,6 +79,7 @@ private:
     struct Buffer {
         VkBuffer handle = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
+        BufferUsage usage = BufferUsage::Storage;
     };
 
     struct Texture {
@@ -88,6 +93,7 @@ private:
     struct Pipeline {
         VkPipeline handle = VK_NULL_HANDLE;
         bool drawsToTexture = false;
+        uint32_t vertexSlots = 0;
     };
 
     struct Shader {
@@ -108,6 +114,7 @@ private:
     bool uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc);
     void resetBindings();
     bool flushBindings();
+    bool prepareDraw();
     VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
     void writeSet(uint32_t group, VkDescriptorSet set);
     bool createAllocator();
@@ -142,6 +149,8 @@ private:
     uint32_t m_target = 0;
     bool m_pipelineMatchesPass = false;
     uint32_t m_pipeline = 0;
+    uint32_t m_vertexSlots = 0;
+    bool m_hasIndexBuffer = false;
 
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     VmaAllocator m_allocator = VK_NULL_HANDLE;

@@ -1,5 +1,6 @@
 #include "opengl/device.h"
 #include "stratus/log.h"
+#include "vertex_layout.h"
 
 namespace stratus::opengl {
 
@@ -41,6 +42,8 @@ CommandList* OpenGLDevice::beginFrame() {
     m_boundTextures.fill(0);
     m_boundSamplers.fill(0);
     m_boundBuffers.fill(0);
+    m_vertexBindings.fill({});
+    m_indexBinding = {};
     return this;
 }
 
@@ -129,24 +132,99 @@ void OpenGLDevice::bindBuffers() {
     m_gl.BindBufferBase(GL_UNIFORM_BUFFER, kConstantBinding, m_constantBuffer);
     for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
         auto buffer = m_buffers.find(m_boundBuffers[slot]);
-        if (buffer == m_buffers.end()) buffer = m_buffers.find(m_defaultBuffer.id);
-        m_gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, buffer->second);
+        if (buffer == m_buffers.end() || buffer->second.usage != BufferUsage::Storage)
+            buffer = m_buffers.find(m_defaultBuffer.id);
+        m_gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, buffer->second.name);
     }
+}
+
+void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    if (slot >= kMaxVertexBuffers) return;
+    const auto found = m_buffers.find(buffer.id);
+    if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
+        logging::error("gl", "that buffer is not a vertex buffer");
+        m_vertexBindings[slot] = {};
+        return;
+    }
+    m_vertexBindings[slot] = {buffer.id, offset};
+}
+
+void OpenGLDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
+    const auto found = m_buffers.find(buffer.id);
+    if (found == m_buffers.end() || found->second.usage != BufferUsage::Index) {
+        logging::error("gl", "that buffer is not an index buffer");
+        m_indexBinding = {};
+        return;
+    }
+    m_indexBinding = {buffer.id, offset};
+    m_indexType = type;
+}
+
+bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance) {
+    for (uint32_t location = 0; location < kMaxVertexAttributes; ++location)
+        m_gl.DisableVertexAttribArray(location);
+
+    for (const VertexAttribute& attribute : pipeline.attributes) {
+        const VertexBinding& binding = m_vertexBindings[attribute.buffer];
+        const auto buffer = m_buffers.find(binding.buffer);
+        if (buffer == m_buffers.end()) {
+            logging::error("gl", "draw is missing a vertex buffer");
+            return false;
+        }
+        const VertexBufferLayout& layout = pipeline.vertexBuffers[attribute.buffer];
+        size_t offset = static_cast<size_t>(binding.offset) + attribute.offset;
+        if (layout.perInstance) offset += static_cast<size_t>(firstInstance) * layout.stride;
+
+        const bool bytes = attribute.format == VertexFormat::UByte4Norm;
+        m_gl.BindBuffer(GL_ARRAY_BUFFER, buffer->second.name);
+        m_gl.VertexAttribPointer(attribute.location, componentCount(attribute.format),
+                                 bytes ? GL_UNSIGNED_BYTE : GL_FLOAT, bytes ? GL_TRUE : GL_FALSE,
+                                 static_cast<GLsizei>(layout.stride),
+                                 reinterpret_cast<const void*>(offset));
+        m_gl.VertexAttribDivisor(attribute.location, layout.perInstance ? 1 : 0);
+        m_gl.EnableVertexAttribArray(attribute.location);
+    }
+    return true;
+}
+
+const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) {
+    const auto found = m_pipelines.find(m_pipeline);
+    if (!m_inPass || found == m_pipelines.end()) return nullptr;
+    const Pipeline& pipeline = found->second;
+
+    m_gl.UseProgram(pipeline.program);
+    bindSamplers(pipeline);
+    bindBuffers();
+    if (!bindVertexBuffers(pipeline, firstInstance)) return nullptr;
+    if (pipeline.baseInstance >= 0)
+        m_gl.Uniform1i(pipeline.baseInstance, static_cast<GLint>(firstInstance));
+    return &pipeline;
 }
 
 void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
-    const auto pipeline = m_pipelines.find(m_pipeline);
-    if (!m_inPass || pipeline == m_pipelines.end()) return;
-
-    m_gl.UseProgram(pipeline->second.program);
-    bindSamplers(pipeline->second);
-    bindBuffers();
-    if (pipeline->second.baseInstance >= 0)
-        m_gl.Uniform1i(pipeline->second.baseInstance, static_cast<GLint>(firstInstance));
+    if (!prepareDraw(firstInstance)) return;
     m_gl.DrawArraysInstanced(GL_TRIANGLES, static_cast<GLint>(firstVertex),
                              static_cast<GLsizei>(vertexCount),
                              static_cast<GLsizei>(instanceCount));
+}
+
+void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                               int32_t vertexOffset, uint32_t firstInstance) {
+    const auto indices = m_buffers.find(m_indexBinding.buffer);
+    if (indices == m_buffers.end()) {
+        logging::error("gl", "indexed draw without an index buffer");
+        return;
+    }
+    if (!prepareDraw(firstInstance)) return;
+
+    const bool small = m_indexType == IndexType::Uint16;
+    const size_t indexSize = small ? sizeof(uint16_t) : sizeof(uint32_t);
+    const size_t offset = m_indexBinding.offset + static_cast<size_t>(firstIndex) * indexSize;
+    m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->second.name);
+    m_gl.DrawElementsInstancedBaseVertex(
+        GL_TRIANGLES, static_cast<GLsizei>(indexCount), small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+        reinterpret_cast<const void*>(offset), static_cast<GLsizei>(instanceCount), vertexOffset);
 }
 
 void OpenGLDevice::endFrame() {

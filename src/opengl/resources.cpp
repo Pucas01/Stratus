@@ -1,5 +1,6 @@
 #include "opengl/device.h"
 #include "stratus/log.h"
+#include "vertex_layout.h"
 
 #include <algorithm>
 
@@ -35,7 +36,7 @@ BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
                     desc.data.data(), GL_STATIC_DRAW);
 
     const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, buffer);
+    m_buffers.emplace(id, Buffer{buffer, desc.usage});
     return {id};
 }
 
@@ -166,8 +167,17 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
         return {};
     }
 
-    Pipeline pipeline{m_gl.CreateProgram(), -1, vertex->second.samplers,
-                      desc.colorFormat.has_value()};
+    if (!validVertexLayout(desc)) {
+        logging::error("gl", "pipeline vertex layout is invalid");
+        return {};
+    }
+
+    Pipeline pipeline{m_gl.CreateProgram(),
+                      -1,
+                      vertex->second.samplers,
+                      desc.colorFormat.has_value(),
+                      {desc.vertexBuffers.begin(), desc.vertexBuffers.end()},
+                      {desc.attributes.begin(), desc.attributes.end()}};
     for (const SamplerBinding& binding : fragment->second.samplers) {
         const auto same = [&binding](const SamplerBinding& other) {
             return other.name == binding.name;
@@ -206,7 +216,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 void OpenGLDevice::destroy(BufferHandle buffer) {
     auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end()) return;
-    m_gl.DeleteBuffers(1, &found->second);
+    m_gl.DeleteBuffers(1, &found->second.name);
     m_buffers.erase(found);
 }
 

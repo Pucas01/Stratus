@@ -72,7 +72,7 @@ OpenGLDevice::~OpenGLDevice() {
     for (auto& [id, shader] : m_shaders)
         m_gl.DeleteShader(shader.name);
     for (auto& [id, buffer] : m_buffers)
-        m_gl.DeleteBuffers(1, &buffer);
+        m_gl.DeleteBuffers(1, &buffer.name);
     for (auto& [id, texture] : m_textures) {
         m_gl.DeleteFramebuffers(1, &texture.framebuffer);
         m_gl.DeleteTextures(1, &texture.name);

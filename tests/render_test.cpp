@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -46,10 +47,41 @@ struct LayerConstants {
     float layer;
 };
 
+struct MeshVertex {
+    std::array<float, 2> position;
+    uint32_t color;
+};
+
+constexpr uint32_t kPackedRed = 0xFF0000FF;
+constexpr uint32_t kPackedGreen = 0xFF00FF00;
+
+constexpr std::array<MeshVertex, 5> kMeshVertices{{
+    {{0.0f, 0.0f}, 0},
+    {{-0.25f, 0.25f}, kPackedGreen},
+    {{0.25f, 0.25f}, kPackedGreen},
+    {{0.25f, -0.25f}, kPackedRed},
+    {{-0.25f, -0.25f}, kPackedRed},
+}};
+
+constexpr std::array<uint16_t, 9> kMeshIndices{0, 0, 0, 0, 1, 2, 0, 2, 3};
+
+constexpr std::array<std::array<float, 2>, 3> kMeshOffsets{{
+    {0.0f, 0.0f},
+    {-0.5f, 0.5f},
+    {0.5f, -0.5f},
+}};
+
+constexpr uint32_t kFirstIndex = 3;
+constexpr int32_t kVertexOffset = 1;
+
 struct Scene {
     stratus::PipelineHandle triangle;
     stratus::PipelineHandle layers;
     stratus::PipelineHandle blit;
+    stratus::PipelineHandle mesh;
+    stratus::BufferHandle meshVertices;
+    stratus::BufferHandle meshOffsets;
+    stratus::BufferHandle meshIndices;
     stratus::BufferHandle vertices;
     stratus::TextureHandle layerTexture;
     stratus::SamplerHandle nearest;
@@ -65,10 +97,32 @@ stratus::PipelineHandle loadPipeline(stratus::Device& device, const std::string&
     return device.createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
 }
 
+stratus::PipelineHandle loadMeshPipeline(stratus::Device& device) {
+    const auto vertex =
+        example::loadShader(device, stratus::ShaderStage::Vertex, "test_mesh.vert.spv", "vsMain");
+    const auto fragment =
+        example::loadShader(device, stratus::ShaderStage::Fragment, "test_mesh.frag.spv", "psMain");
+    const std::array<stratus::VertexBufferLayout, 2> buffers{
+        {{sizeof(MeshVertex)}, {sizeof(kMeshOffsets[0]), true}}};
+    const std::array<stratus::VertexAttribute, 3> attributes{
+        {{0, 0, stratus::VertexFormat::Float2, offsetof(MeshVertex, position)},
+         {1, 0, stratus::VertexFormat::UByte4Norm, offsetof(MeshVertex, color)},
+         {2, 1, stratus::VertexFormat::Float2, 0}}};
+    return device.createPipeline(
+        {vertex, fragment, stratus::TextureFormat::RGBA8, buffers, attributes});
+}
+
 bool createScene(stratus::Device& device, Scene& scene) {
     scene.triangle = loadPipeline(device, "triangle");
     scene.layers = loadPipeline(device, "miku");
     scene.blit = loadPipeline(device, "blit");
+    scene.mesh = loadMeshPipeline(device);
+    scene.meshVertices = device.createBuffer(
+        {std::as_bytes(std::span(kMeshVertices)), stratus::BufferUsage::Vertex});
+    scene.meshOffsets =
+        device.createBuffer({std::as_bytes(std::span(kMeshOffsets)), stratus::BufferUsage::Vertex});
+    scene.meshIndices =
+        device.createBuffer({std::as_bytes(std::span(kMeshIndices)), stratus::BufferUsage::Index});
     scene.vertices = device.createBuffer({std::as_bytes(std::span(kVertices))});
     scene.layerTexture = device.createTexture({.type = stratus::TextureType::Texture2DArray,
                                                .width = 2,
@@ -79,7 +133,8 @@ bool createScene(stratus::Device& device, Scene& scene) {
     scene.first = device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
     scene.second = device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
     return scene.triangle && scene.layers && scene.blit && scene.vertices && scene.layerTexture &&
-           scene.nearest && scene.first && scene.second;
+           scene.nearest && scene.first && scene.second && scene.mesh && scene.meshVertices &&
+           scene.meshOffsets && scene.meshIndices;
 }
 
 void drawTriangle(stratus::CommandList& commands, const Scene& scene) {
@@ -206,6 +261,29 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
                          image),
                      backend, "load pass did not render");
     passed &= expect(pixelAt(image, 0, 0) == kRed, backend, "load pass lost the earlier contents");
+    images.push_back(image);
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass({.target = scene.first});
+                             commands.setPipeline(scene.mesh);
+                             commands.setVertexBuffer(0, scene.meshVertices);
+                             commands.setVertexBuffer(1, scene.meshOffsets);
+                             commands.setIndexBuffer(scene.meshIndices, stratus::IndexType::Uint16);
+                             commands.drawIndexed(6, 2, kFirstIndex, kVertexOffset, 1);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "indexed mesh did not render");
+    const Pixel upperTop = pixelAt(image, kNear, kSize * 3 / 16);
+    const Pixel upperBottom = pixelAt(image, kNear, kSize * 5 / 16);
+    passed &= expect(upperTop[1] > upperTop[0] && upperBottom[0] > upperBottom[1], backend,
+                     "indexed quad colors are wrong");
+    passed &= expect(pixelAt(image, kFar, kFar) != pixelAt(image, 0, 0), backend,
+                     "second instance is missing");
+    passed &= expect(pixelAt(image, kSize / 2, kSize / 2) == pixelAt(image, 0, 0), backend,
+                     "first instance was not skipped");
     images.push_back(image);
 
     device.waitIdle();

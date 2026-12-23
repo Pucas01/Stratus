@@ -1,9 +1,24 @@
 #include "device.h"
 #include "stratus/log.h"
+#include "vertex_layout.h"
 
 #include <cstring>
 
 namespace stratus::vulkan {
+namespace {
+
+VkFormat vertexFormat(VertexFormat format) {
+    switch (format) {
+        case VertexFormat::Float: return VK_FORMAT_R32_SFLOAT;
+        case VertexFormat::Float2: return VK_FORMAT_R32G32_SFLOAT;
+        case VertexFormat::Float3: return VK_FORMAT_R32G32B32_SFLOAT;
+        case VertexFormat::Float4: return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case VertexFormat::UByte4Norm: return VK_FORMAT_R8G8B8A8_UNORM;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+} // namespace
 
 BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
     if (desc.data.empty()) {
@@ -14,7 +29,9 @@ BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     bufferInfo.size = desc.data.size();
-    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.usage = desc.usage == BufferUsage::Vertex  ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                       : desc.usage == BufferUsage::Index ? VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+                                                          : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
@@ -33,6 +50,7 @@ BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
         return {};
     }
 
+    buffer.usage = desc.usage;
     const uint32_t id = m_nextId++;
     m_buffers.emplace(id, buffer);
     return {id};
@@ -94,8 +112,28 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     stages[1].module = fragment->second.module;
     stages[1].pName = fragment->second.entryPoint.c_str();
 
+    if (!validVertexLayout(desc)) {
+        logging::error("vk", "pipeline vertex layout is invalid");
+        return {};
+    }
+    std::vector<VkVertexInputBindingDescription> bindings;
+    for (uint32_t slot = 0; slot < desc.vertexBuffers.size(); ++slot) {
+        const VertexBufferLayout& layout = desc.vertexBuffers[slot];
+        bindings.push_back(
+            {slot, layout.stride,
+             layout.perInstance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX});
+    }
+    std::vector<VkVertexInputAttributeDescription> attributes;
+    for (const VertexAttribute& attribute : desc.attributes)
+        attributes.push_back({attribute.location, attribute.buffer, vertexFormat(attribute.format),
+                              attribute.offset});
+
     VkPipelineVertexInputStateCreateInfo vertexInput{};
     vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vertexInput.vertexBindingDescriptionCount = static_cast<uint32_t>(bindings.size());
+    vertexInput.pVertexBindingDescriptions = bindings.data();
+    vertexInput.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributes.size());
+    vertexInput.pVertexAttributeDescriptions = attributes.data();
 
     VkPipelineInputAssemblyStateCreateInfo inputAssembly{};
     inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -161,7 +199,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
         return {};
 
     const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, Pipeline{pipeline, desc.colorFormat.has_value()});
+    m_pipelines.emplace(id, Pipeline{pipeline, desc.colorFormat.has_value(), vertexSlots(desc)});
     return {id};
 }
 

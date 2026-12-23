@@ -142,7 +142,8 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set) {
             images[slot] = {found->second, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         } else {
             auto found = m_buffers.find(m_boundBuffers[slot]);
-            if (found == m_buffers.end()) found = m_buffers.find(m_defaultBuffer.id);
+            if (found == m_buffers.end() || found->second.usage != BufferUsage::Storage)
+                found = m_buffers.find(m_defaultBuffer.id);
             buffers[slot] = {found->second.handle, 0, VK_WHOLE_SIZE};
         }
     }

@@ -61,6 +61,8 @@ CommandList* VulkanDevice::beginFrame() {
     m_target = 0;
     m_pipeline = 0;
     m_pipelineMatchesPass = false;
+    m_vertexSlots = 0;
+    m_hasIndexBuffer = false;
     resetBindings();
     return this;
 }
@@ -190,11 +192,57 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
                        static_cast<uint32_t>(data.size()), data.data());
 }
 
+void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
+    if (slot >= kMaxVertexBuffers) return;
+    const auto found = m_buffers.find(buffer.id);
+    if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
+        logging::error("vk", "that buffer is not a vertex buffer");
+        m_vertexSlots &= ~(1u << slot);
+        return;
+    }
+    const VkDeviceSize start = offset;
+    vkCmdBindVertexBuffers(m_frames[m_frameIndex].commands, slot, 1, &found->second.handle, &start);
+    m_vertexSlots |= 1u << slot;
+}
+
+void VulkanDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
+    const auto found = m_buffers.find(buffer.id);
+    m_hasIndexBuffer = found != m_buffers.end() && found->second.usage == BufferUsage::Index;
+    if (!m_hasIndexBuffer) {
+        logging::error("vk", "that buffer is not an index buffer");
+        return;
+    }
+    vkCmdBindIndexBuffer(m_frames[m_frameIndex].commands, found->second.handle, offset,
+                         type == IndexType::Uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+}
+
+bool VulkanDevice::prepareDraw() {
+    if (!m_inPass || !m_pipelineMatchesPass) return false;
+    const auto pipeline = m_pipelines.find(m_pipeline);
+    if (pipeline == m_pipelines.end()) return false;
+    if ((pipeline->second.vertexSlots & m_vertexSlots) != pipeline->second.vertexSlots) {
+        logging::error("vk", "draw is missing a vertex buffer");
+        return false;
+    }
+    return flushBindings();
+}
+
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
-    if (!m_inPass || !m_pipeline || !m_pipelineMatchesPass || !flushBindings()) return;
+    if (!prepareDraw()) return;
     vkCmdDraw(m_frames[m_frameIndex].commands, vertexCount, instanceCount, firstVertex,
               firstInstance);
+}
+
+void VulkanDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                               int32_t vertexOffset, uint32_t firstInstance) {
+    if (!m_hasIndexBuffer) {
+        logging::error("vk", "indexed draw without an index buffer");
+        return;
+    }
+    if (!prepareDraw()) return;
+    vkCmdDrawIndexed(m_frames[m_frameIndex].commands, indexCount, instanceCount, firstIndex,
+                     vertexOffset, firstInstance);
 }
 
 void VulkanDevice::presentImage() {
