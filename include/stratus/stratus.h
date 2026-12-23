@@ -42,6 +42,43 @@ enum class TextureType {
 enum class TextureFormat {
     RGBA8,
     DepthStencil,
+    R8,
+    RG8,
+    RGB565,
+    R16F,
+    RGBA16F,
+    BC1,
+    BC3,
+    BC7,
+    ASTC4x4,
+    RGBA8Srgb,
+    BC1Srgb,
+    BC2,
+    BC2Srgb,
+    BC3Srgb,
+    BC7Srgb,
+    ASTC4x4Srgb,
+    R32F,
+    RG16F,
+    Depth32F,
+};
+
+enum class Swizzle {
+    Identity,
+    Zero,
+    One,
+    Red,
+    Green,
+    Blue,
+    Alpha,
+};
+
+struct ComponentMapping {
+    Swizzle r = Swizzle::Identity;
+    Swizzle g = Swizzle::Identity;
+    Swizzle b = Swizzle::Identity;
+    Swizzle a = Swizzle::Identity;
+    bool operator==(const ComponentMapping&) const = default;
 };
 
 enum class Filter {
@@ -141,6 +178,9 @@ inline constexpr uint32_t kMaxConstantBytes = 128;
 inline constexpr uint32_t kMaxTextureSlots = 8;
 inline constexpr uint32_t kMaxSamplerSlots = 8;
 inline constexpr uint32_t kMaxBufferSlots = 4;
+inline constexpr uint32_t kMaxColorTargets = 4;
+inline constexpr uint32_t kFullMipChain = 0;
+inline constexpr float kMaxLod = 1000.0f;
 
 struct ShaderHandle {
     uint32_t id = 0;
@@ -218,11 +258,31 @@ struct TextureDesc {
     uint32_t layers = 1;
     bool renderTarget = false;
     std::span<const std::byte> data;
+    uint32_t mipLevels = 1;
+    bool generateMipmaps = false;
+    ComponentMapping swizzle{};
 };
+
+struct TextureRegion {
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t layer = 0;
+    uint32_t mipLevel = 0;
+};
+
+uint32_t fullMipCount(uint32_t width, uint32_t height);
+size_t textureBytes(TextureFormat format, uint32_t width, uint32_t height);
 
 struct SamplerDesc {
     Filter filter = Filter::Linear;
     AddressMode address = AddressMode::ClampToEdge;
+    Filter mipFilter = Filter::Linear;
+    float maxAnisotropy = 1.0f;
+    float lodBias = 0.0f;
+    float minLod = 0.0f;
+    float maxLod = kMaxLod;
 };
 
 struct ShaderDesc {
@@ -251,6 +311,12 @@ struct BlendState {
     BlendFactor srcAlpha = BlendFactor::One;
     BlendFactor dstAlpha = BlendFactor::InvSrcAlpha;
     BlendOp alphaOp = BlendOp::Add;
+};
+
+struct ColorTarget {
+    TextureFormat format = TextureFormat::RGBA8;
+    BlendState blend;
+    uint8_t writeMask = kColorAll;
 };
 
 struct DepthState {
@@ -282,6 +348,8 @@ struct PipelineDesc {
     CullMode cull = CullMode::None;
     uint8_t colorWriteMask = kColorAll;
     PrimitiveTopology topology = PrimitiveTopology::Triangles;
+    TextureFormat depthFormat = TextureFormat::DepthStencil;
+    std::span<const ColorTarget> extraTargets;
 };
 
 struct RenderPassDesc {
@@ -292,6 +360,7 @@ struct RenderPassDesc {
     bool clearDepthStencil = true;
     float clearDepth = 1.0f;
     uint8_t clearStencil = 0;
+    std::span<const TextureHandle> extraTargets;
 };
 
 class CommandList {
@@ -309,6 +378,8 @@ public:
     virtual void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset = 0) = 0;
     virtual void setConstants(std::span<const std::byte> data) = 0;
     virtual void setStencilReference(uint8_t reference) = 0;
+    virtual bool updateTexture(TextureHandle texture, const TextureRegion& region,
+                               std::span<const std::byte> data) = 0;
     virtual void setViewport(const Viewport& viewport) = 0;
     virtual void setScissor(const Rect& scissor) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
@@ -333,6 +404,7 @@ public:
     virtual void destroy(ShaderHandle shader) = 0;
     virtual void destroy(PipelineHandle pipeline) = 0;
 
+    virtual bool supportsFormat(TextureFormat format) const = 0;
     virtual void resize(uint32_t width, uint32_t height) = 0;
     virtual CommandList* beginFrame() = 0;
     virtual void endFrame() = 0;

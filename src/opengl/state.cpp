@@ -37,12 +37,21 @@ void OpenGLDevice::applyState(const Pipeline& pipeline) {
             m_gl.Disable(capability);
     };
 
-    const BlendState& blend = pipeline.blend;
-    toggle(GL_BLEND, blend.enabled);
-    m_gl.BlendFuncSeparate(
-        lookup(kBlendFactors, blend.srcColor), lookup(kBlendFactors, blend.dstColor),
-        lookup(kBlendFactors, blend.srcAlpha), lookup(kBlendFactors, blend.dstAlpha));
-    m_gl.BlendEquationSeparate(lookup(kBlendOps, blend.colorOp), lookup(kBlendOps, blend.alphaOp));
+    for (GLuint i = 0; i < pipeline.targets.size(); ++i) {
+        const BlendState& blend = pipeline.targets[i].blend;
+        if (blend.enabled)
+            m_gl.Enablei(GL_BLEND, i);
+        else
+            m_gl.Disablei(GL_BLEND, i);
+        m_gl.BlendFuncSeparatei(
+            i, lookup(kBlendFactors, blend.srcColor), lookup(kBlendFactors, blend.dstColor),
+            lookup(kBlendFactors, blend.srcAlpha), lookup(kBlendFactors, blend.dstAlpha));
+        m_gl.BlendEquationSeparatei(i, lookup(kBlendOps, blend.colorOp),
+                                    lookup(kBlendOps, blend.alphaOp));
+        const uint8_t mask = pipeline.targets[i].writeMask;
+        m_gl.ColorMaski(i, writes(mask, kColorRed), writes(mask, kColorGreen),
+                        writes(mask, kColorBlue), writes(mask, kColorAlpha));
+    }
 
     toggle(GL_DEPTH_TEST, pipeline.depth.test);
     m_gl.DepthFunc(lookup(kCompareOps, pipeline.depth.compare));
@@ -58,10 +67,6 @@ void OpenGLDevice::applyState(const Pipeline& pipeline) {
     toggle(GL_CULL_FACE, pipeline.cull != CullMode::None);
     m_gl.CullFace(pipeline.cull == CullMode::Front ? GL_FRONT : GL_BACK);
     m_gl.FrontFace(GL_CW);
-
-    const uint8_t mask = pipeline.colorWriteMask;
-    m_gl.ColorMask(writes(mask, kColorRed), writes(mask, kColorGreen), writes(mask, kColorBlue),
-                   writes(mask, kColorAlpha));
 }
 
 void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height) {
@@ -73,7 +78,13 @@ void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uin
     else if (texture)
         logging::error("gl", "depth texture is missing or does not match the target size");
 
-    m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, name, 0);
+    m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    if (name) {
+        const GLenum attachment = found->second.shape.format == TextureFormat::Depth32F
+                                      ? GL_DEPTH_ATTACHMENT
+                                      : GL_DEPTH_STENCIL_ATTACHMENT;
+        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, name, 0);
+    }
     m_passHasDepth = name != 0;
     m_depthTarget = name ? texture.id : 0;
 }

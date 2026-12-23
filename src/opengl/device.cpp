@@ -2,6 +2,8 @@
 #include "platform/platform_factory.h"
 #include "stratus/log.h"
 
+#include <string_view>
+
 namespace stratus::opengl {
 namespace {
 
@@ -15,6 +17,8 @@ void STRATUS_GL_CALL logMessage(GLenum, GLenum type, GLuint, GLenum severity, GL
     else
         logging::info("gl", "%s", message);
 }
+
+constexpr GLenum kMaxTextureMaxAnisotropy = 0x84FF;
 
 } // namespace
 
@@ -49,6 +53,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         m_gl.Enable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         m_gl.DebugMessageCallback(logMessage, nullptr);
     }
+    queryExtensions();
     m_gl.Disable(GL_DITHER);
 #if defined(GL_PROGRAM_POINT_SIZE)
     if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);
@@ -82,7 +87,7 @@ OpenGLDevice::~OpenGLDevice() {
     }
     for (auto& [id, sampler] : m_samplers)
         m_gl.DeleteSamplers(1, &sampler);
-    m_gl.DeleteProgram(m_depthReadProgram);
+    if (m_depthReadProgram) m_gl.DeleteProgram(m_depthReadProgram);
     m_gl.DeleteBuffers(1, &m_constantBuffer);
     m_gl.DeleteVertexArrays(1, &m_vertexArray);
     m_gl.DeleteRenderbuffers(1, &m_colorBuffer);
@@ -91,6 +96,29 @@ OpenGLDevice::~OpenGLDevice() {
 
 void OpenGLDevice::waitIdle() {
     m_gl.Finish();
+}
+
+void OpenGLDevice::queryExtensions() {
+    GLint count = 0;
+    m_gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
+    bool anisotropy = false;
+    m_hasBptc = !m_es;
+    m_hasAstc = m_es;
+    for (GLint i = 0; i < count; ++i) {
+        const auto* name =
+            reinterpret_cast<const char*>(m_gl.GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
+        const std::string_view extension = name ? name : "";
+        if (extension == "GL_EXT_texture_compression_s3tc") m_hasS3tc = true;
+        if (extension == "GL_EXT_texture_sRGB" ||
+            extension == "GL_EXT_texture_compression_s3tc_srgb")
+            m_hasS3tcSrgb = true;
+        if (extension == "GL_EXT_texture_compression_bptc") m_hasBptc = true;
+        if (extension == "GL_KHR_texture_compression_astc_ldr") m_hasAstc = true;
+        if (extension == "GL_EXT_texture_filter_anisotropic" ||
+            extension == "GL_ARB_texture_filter_anisotropic")
+            anisotropy = true;
+    }
+    if (anisotropy) m_gl.GetFloatv(kMaxTextureMaxAnisotropy, &m_maxAnisotropy);
 }
 
 } // namespace stratus::opengl

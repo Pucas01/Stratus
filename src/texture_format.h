@@ -1,0 +1,43 @@
+#pragma once
+
+#include "stratus/stratus.h"
+
+#include <array>
+
+namespace stratus {
+
+struct FormatBlock {
+    uint32_t size = 1;
+    uint32_t bytes = 0;
+};
+
+struct TextureShape {
+    TextureFormat format = TextureFormat::RGBA8;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t layers = 1;
+    uint32_t levels = 1;
+};
+
+struct PassLayout {
+    bool window = true;
+    std::array<TextureFormat, kMaxColorTargets> colors{};
+    uint32_t colorCount = 1;
+    bool hasDepth = false;
+    TextureFormat depth = TextureFormat::DepthStencil;
+    bool operator==(const PassLayout&) const = default;
+};
+
+bool isDepth(TextureFormat format);
+bool isAstc(TextureFormat format);
+bool resolvePipelineLayout(const PipelineDesc& desc, const char* tag, PassLayout& layout);
+FormatBlock formatBlock(TextureFormat format);
+bool isCompressed(TextureFormat format);
+uint32_t mipSize(uint32_t size, uint32_t level);
+size_t levelBytes(const TextureShape& shape, uint32_t level);
+size_t textureDataBytes(const TextureShape& shape, uint32_t levels);
+bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape);
+bool validRegion(const TextureShape& shape, const TextureRegion& region, size_t bytes,
+                 const char* tag);
+
+} // namespace stratus

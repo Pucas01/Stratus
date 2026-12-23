@@ -2,6 +2,8 @@
 #include "stratus/log.h"
 #include "vertex_layout.h"
 
+#include <algorithm>
+
 namespace stratus::opengl {
 namespace {
 
@@ -69,13 +71,39 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     uint32_t width = m_width;
     uint32_t height = m_height;
     m_target = 0;
+    m_extraTargets = {};
+    PassLayout layout;
 
     const auto found = m_textures.find(desc.target.id);
+    if (!desc.extraTargets.empty()) {
+        bool valid = desc.extraTargets.size() < kMaxColorTargets && found != m_textures.end() &&
+                     found->second.framebuffer;
+        for (size_t i = 0; valid && i < desc.extraTargets.size(); ++i) {
+            const auto extra = m_textures.find(desc.extraTargets[i].id);
+            valid = extra != m_textures.end() && extra->second.framebuffer &&
+                    extra->second.width == found->second.width &&
+                    extra->second.height == found->second.height &&
+                    desc.extraTargets[i].id != desc.target.id;
+            for (size_t j = 0; valid && j < i; ++j)
+                valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
+        }
+        if (!valid) {
+            logging::error("gl", "color targets must be different render targets of one size");
+            return;
+        }
+    }
     if (found != m_textures.end() && found->second.framebuffer) {
         m_target = desc.target.id;
         framebuffer = found->second.framebuffer;
         width = found->second.width;
         height = found->second.height;
+        layout.window = false;
+        layout.colors[0] = found->second.shape.format;
+        for (const TextureHandle handle : desc.extraTargets) {
+            const Texture& extra = m_textures.at(handle.id);
+            m_extraTargets[layout.colorCount - 1] = handle.id;
+            layout.colors[layout.colorCount++] = extra.shape.format;
+        }
     } else if (m_headless) {
         logging::error("gl", "a headless render pass needs a render target");
         return;
@@ -87,17 +115,45 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
 
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     m_gl.Disable(GL_SCISSOR_TEST);
+    if (m_target) {
+        std::array<GLenum, kMaxColorTargets> buffers{};
+        for (uint32_t i = 0; i < kMaxColorTargets; ++i) {
+            const bool used = i < layout.colorCount;
+            if (used) buffers[i] = GL_COLOR_ATTACHMENT0 + i;
+            if (i == 0) continue;
+            const GLuint name = used ? m_textures.at(m_extraTargets[i - 1]).name : 0;
+            m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, name,
+                                      0);
+        }
+        m_gl.DrawBuffers(static_cast<GLsizei>(layout.colorCount), buffers.data());
+    }
+    if (!m_es) {
+        if (m_target)
+            m_gl.Enable(GL_FRAMEBUFFER_SRGB);
+        else
+            m_gl.Disable(GL_FRAMEBUFFER_SRGB);
+    }
     attachDepthStencil(desc.depthStencil, width, height);
+    if (m_passHasDepth) {
+        layout.hasDepth = true;
+        layout.depth = m_textures.at(m_depthTarget).shape.format;
+    }
+    m_passLayout = layout;
     m_stencilReference = 0;
     m_gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     m_gl.DepthMask(GL_TRUE);
     m_gl.StencilMask(0xFF);
-    if (m_passHasDepth && desc.clearDepthStencil)
-        m_gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, desc.clearDepth, desc.clearStencil);
+    if (m_passHasDepth && desc.clearDepthStencil) {
+        if (layout.depth == TextureFormat::Depth32F)
+            m_gl.ClearBufferfv(GL_DEPTH, 0, &desc.clearDepth);
+        else
+            m_gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, desc.clearDepth, desc.clearStencil);
+    }
     if (desc.clear) {
         const Color& clear = desc.clearColor;
         const std::array<GLfloat, 4> color{clear.r, clear.g, clear.b, clear.a};
-        m_gl.ClearBufferfv(GL_COLOR, 0, color.data());
+        for (uint32_t i = 0; i < layout.colorCount; ++i)
+            m_gl.ClearBufferfv(GL_COLOR, static_cast<GLint>(i), color.data());
     }
     setViewport({.width = static_cast<float>(width), .height = static_cast<float>(height)});
     m_gl.Enable(GL_SCISSOR_TEST);
@@ -119,15 +175,16 @@ void OpenGLDevice::setScissor(const Rect& scissor) {
 
 void OpenGLDevice::endRenderPass() {
     m_inPass = false;
+    if (!m_es) m_gl.Disable(GL_FRAMEBUFFER_SRGB);
     m_target = 0;
+    m_extraTargets = {};
     m_depthTarget = 0;
 }
 
 void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
     const auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
-    if (found->second.drawsToTexture != (m_target != 0) ||
-        found->second.depthStencil != m_passHasDepth) {
+    if (!(found->second.layout == m_passLayout)) {
         logging::error("gl", "pipeline attachments do not match the render pass");
         m_pipeline = 0;
         return;
@@ -162,17 +219,23 @@ void OpenGLDevice::setConstants(std::span<const std::byte> data) {
     m_gl.BufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(data.size()), data.data());
 }
 
+bool OpenGLDevice::isTarget(uint32_t texture) const {
+    return texture != 0 && (texture == m_target ||
+                            std::ranges::find(m_extraTargets, texture) != m_extraTargets.end());
+}
+
 void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
     for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit) {
         const SamplerBinding& binding = pipeline.samplers[unit];
         auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
-        if (texture == m_textures.end() || texture->first == m_target ||
+        if (texture == m_textures.end() || isTarget(texture->first) ||
             texture->first == m_depthTarget)
             texture =
                 m_textures.find(binding.array ? m_defaultTextureArray.id : m_defaultTexture.id);
         auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
         if (sampler == m_samplers.end()) sampler = m_samplers.find(m_defaultSampler.id);
-        if (texture->second.depth) sampler = m_samplers.find(m_nearestSampler.id);
+        if (texture->second.depth || (m_es && texture->second.shape.format == TextureFormat::R32F))
+            sampler = m_samplers.find(m_nearestSampler.id);
 
         m_gl.ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
         m_gl.BindTexture(texture->second.target, texture->second.name);

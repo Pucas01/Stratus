@@ -1,0 +1,623 @@
+#include "example.h"
+
+#include <stratus/log.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr uint32_t kSize = 64;
+constexpr uint32_t kHalf = kSize / 2;
+constexpr uint32_t kBytesPerPixel = 4;
+constexpr int kTolerance = 2;
+constexpr float kImplicitLod = -1.0f;
+constexpr int kUpdateFrames = 4;
+
+constexpr uint32_t kPackedRed = 0xFF0000FF;
+constexpr uint32_t kPackedGreen = 0xFF00FF00;
+constexpr uint32_t kPackedBlue = 0xFFFF0000;
+constexpr uint32_t kPackedWhite = 0xFFFFFFFF;
+constexpr uint32_t kPackedBlack = 0xFF000000;
+
+using Image = std::vector<std::byte>;
+using Pixel = std::array<int, 4>;
+using Block = std::array<uint8_t, 16>;
+
+constexpr Pixel kRed{255, 0, 0, 255};
+constexpr Pixel kGreen{0, 255, 0, 255};
+constexpr Pixel kBlue{0, 0, 255, 255};
+constexpr Pixel kWhite{255, 255, 255, 255};
+
+constexpr std::array<uint8_t, 8> kBc1Red{0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0};
+constexpr std::array<uint8_t, 8> kBc1Green{0xE0, 0x07, 0xE0, 0x07, 0, 0, 0, 0};
+constexpr std::array<uint8_t, 8> kBc1Blue{0x1F, 0x00, 0x1F, 0x00, 0, 0, 0, 0};
+constexpr std::array<uint8_t, 8> kBc1White{0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0};
+constexpr std::array<uint8_t, 8> kBc3Alpha{0xFF, 0xFF, 0, 0, 0, 0, 0, 0};
+constexpr Block kAstcRed{0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                         0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF};
+
+struct Constants {
+    float level;
+    float scale;
+};
+
+struct TargetConstants {
+    std::array<float, 4> color;
+    float depth;
+};
+
+struct Context {
+    stratus::Device& device;
+    const char* backend;
+    stratus::PipelineHandle pipeline;
+    stratus::TextureHandle target;
+    stratus::SamplerHandle nearest;
+    bool passed = true;
+
+    void expect(bool condition, const char* what) {
+        if (condition) return;
+        stratus::logging::error("test", "%s: %s", backend, what);
+        passed = false;
+    }
+};
+
+Pixel pixelAt(const Image& image, uint32_t x, uint32_t y) {
+    Pixel pixel{};
+    const size_t offset = (static_cast<size_t>(y) * kSize + x) * kBytesPerPixel;
+    for (size_t channel = 0; channel < pixel.size(); ++channel)
+        pixel[channel] = std::to_integer<int>(image[offset + channel]);
+    return pixel;
+}
+
+bool matches(const Pixel& pixel, const Pixel& wanted) {
+    for (size_t channel = 0; channel < pixel.size(); ++channel)
+        if (std::abs(pixel[channel] - wanted[channel]) > kTolerance) return false;
+    return true;
+}
+
+void draw(stratus::CommandList& commands, const Context& context, stratus::TextureHandle texture,
+          stratus::SamplerHandle sampler, const Constants& constants) {
+    commands.setPipeline(context.pipeline);
+    commands.setTexture(0, texture);
+    commands.setSampler(0, sampler);
+    commands.setConstants(std::as_bytes(std::span(&constants, 1)));
+    commands.draw(3);
+}
+
+Image readTarget(Context& context) {
+    Image image(static_cast<size_t>(kSize) * kSize * kBytesPerPixel);
+    context.expect(context.device.readTexture(context.target, image), "could not read the target");
+    return image;
+}
+
+Pixel sample(Context& context, stratus::TextureHandle texture, stratus::SamplerHandle sampler,
+             const Constants& constants) {
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return {};
+    commands->beginRenderPass({.target = context.target});
+    draw(*commands, context, texture, sampler, constants);
+    commands->endRenderPass();
+    context.device.endFrame();
+    return pixelAt(readTarget(context), kHalf, kHalf);
+}
+
+template <typename Value> void append(Image& data, const Value& value, size_t count = 1) {
+    const auto bytes = std::as_bytes(std::span(&value, 1));
+    for (size_t i = 0; i < count; ++i)
+        data.insert(data.end(), bytes.begin(), bytes.end());
+}
+
+void testMipLevels(Context& context) {
+    constexpr std::array<uint32_t, 7> kColors{kPackedRed, kPackedGreen, kPackedBlue, kPackedWhite,
+                                              kPackedRed, kPackedGreen, kPackedBlue};
+    Image data;
+    for (uint32_t level = 0; level < kColors.size(); ++level) {
+        const size_t side = kSize >> level;
+        append(data, kColors[level], side * side);
+    }
+    const auto texture = context.device.createTexture(
+        {.width = kSize, .height = kSize, .data = data, .mipLevels = stratus::kFullMipChain});
+    context.expect(static_cast<bool>(texture), "could not create a mipmapped texture");
+
+    const auto level = [&](float value) {
+        return sample(context, texture, context.nearest, {value, 1.0f});
+    };
+    context.expect(matches(level(0), kRed) && matches(level(1), kGreen) &&
+                       matches(level(2), kBlue) && matches(level(3), kWhite),
+                   "uploaded mip levels are wrong");
+    context.expect(matches(sample(context, texture, context.nearest, {kImplicitLod, 4.0f}), kBlue),
+                   "minification picked the wrong level");
+
+    const stratus::SamplerDesc nearest{.filter = stratus::Filter::Nearest,
+                                       .mipFilter = stratus::Filter::Nearest};
+    stratus::SamplerDesc clamped = nearest;
+    clamped.minLod = 1.0f;
+    const auto atLeast = context.device.createSampler(clamped);
+    context.expect(matches(sample(context, texture, atLeast, {0.0f, 1.0f}), kGreen),
+                   "minimum level of detail is ignored");
+    clamped = nearest;
+    clamped.maxLod = 1.0f;
+    const auto atMost = context.device.createSampler(clamped);
+    context.expect(matches(sample(context, texture, atMost, {2.0f, 1.0f}), kGreen),
+                   "maximum level of detail is ignored");
+
+    stratus::SamplerDesc anisotropic;
+    anisotropic.maxAnisotropy = 16.0f;
+    const auto sharp = context.device.createSampler(anisotropic);
+    context.expect(sharp && matches(sample(context, texture, sharp, {kImplicitLod, 1.0f}), kRed),
+                   "anisotropic sampling is wrong");
+
+    if (std::strcmp(context.backend, "opengles") != 0) {
+        stratus::SamplerDesc biased = nearest;
+        biased.lodBias = 1.0f;
+        const auto blurry = context.device.createSampler(biased);
+        context.expect(matches(sample(context, texture, blurry, {kImplicitLod, 1.0f}), kGreen),
+                       "level of detail bias is ignored");
+        context.device.destroy(blurry);
+    }
+
+    context.device.destroy(atLeast);
+    context.device.destroy(atMost);
+    context.device.destroy(sharp);
+    context.device.destroy(texture);
+}
+
+void testGeneratedMips(Context& context) {
+    Image data;
+    for (uint32_t y = 0; y < kSize; ++y)
+        for (uint32_t x = 0; x < kSize; ++x)
+            append(data, (x + y) % 2 == 0 ? kPackedBlack : kPackedWhite);
+    const auto texture = context.device.createTexture({.width = kSize,
+                                                       .height = kSize,
+                                                       .data = data,
+                                                       .mipLevels = stratus::kFullMipChain,
+                                                       .generateMipmaps = true});
+    context.expect(static_cast<bool>(texture), "could not generate mipmaps");
+    const Pixel gray = sample(context, texture, context.nearest, {3.0f, 1.0f});
+    context.expect(std::abs(gray[0] - 128) <= kTolerance && gray[1] == gray[0] && gray[3] == 255,
+                   "generated mip levels are wrong");
+    context.device.destroy(texture);
+}
+
+void testFormat(Context& context, stratus::TextureFormat format, std::span<const std::byte> texel,
+                const Pixel& wanted, const char* name) {
+    if (!context.device.supportsFormat(format)) {
+        stratus::logging::info("test", "%s: %s is not supported, skipped", context.backend, name);
+        return;
+    }
+    constexpr uint32_t kSide = 4;
+    const size_t total = stratus::textureBytes(format, kSide, kSide);
+    Image data;
+    while (data.size() < total)
+        data.insert(data.end(), texel.begin(), texel.end());
+    const auto texture = context.device.createTexture(
+        {.format = format, .width = kSide, .height = kSide, .data = data});
+    const Pixel pixel = sample(context, texture, context.nearest, {0.0f, 1.0f});
+    context.expect(texture && matches(pixel, wanted), name);
+    context.device.destroy(texture);
+}
+
+Block solidBc7Red() {
+    Block block{};
+    uint32_t position = 0;
+    const auto put = [&](uint32_t value, uint32_t bits) {
+        for (uint32_t i = 0; i < bits; ++i, ++position)
+            block[position / 8] |= static_cast<uint8_t>(((value >> i) & 1) << (position % 8));
+    };
+    constexpr uint32_t kModeSix = 64;
+    constexpr uint32_t kFull = 127;
+    put(kModeSix, 7);
+    for (const uint32_t endpoint : {kFull, 0u, 0u, kFull}) {
+        put(endpoint, 7);
+        put(endpoint, 7);
+    }
+    put(1, 1);
+    put(1, 1);
+    return block;
+}
+
+void testFormats(Context& context) {
+    const auto check = [&](stratus::TextureFormat format, const auto& texel, const Pixel& wanted,
+                           const char* name) {
+        testFormat(context, format, std::as_bytes(std::span(texel)), wanted, name);
+    };
+    check(stratus::TextureFormat::R8, std::array<uint8_t, 1>{128}, {128, 0, 0, 255}, "R8");
+    check(stratus::TextureFormat::RG8, std::array<uint8_t, 2>{255, 128}, {255, 128, 0, 255}, "RG8");
+    check(stratus::TextureFormat::RGB565, std::array<uint16_t, 1>{0xF800}, kRed, "RGB565");
+    check(stratus::TextureFormat::R16F, std::array<uint16_t, 1>{0x3800}, {128, 0, 0, 255}, "R16F");
+    check(stratus::TextureFormat::RGBA16F, std::array<uint16_t, 4>{0x3C00, 0x3800, 0, 0x3C00},
+          {255, 128, 0, 255}, "RGBA16F");
+
+    Block bc3{};
+    std::copy(kBc3Alpha.begin(), kBc3Alpha.end(), bc3.begin());
+    std::copy(kBc1Red.begin(), kBc1Red.end(), bc3.begin() + kBc3Alpha.size());
+    check(stratus::TextureFormat::BC1, kBc1Red, kRed, "BC1");
+    check(stratus::TextureFormat::BC3, bc3, kRed, "BC3");
+    check(stratus::TextureFormat::BC7, solidBc7Red(), kRed, "BC7");
+    check(stratus::TextureFormat::ASTC4x4, kAstcRed, kRed, "ASTC 4x4");
+
+    check(stratus::TextureFormat::RGBA8Srgb, std::array<uint8_t, 4>{188, 188, 188, 255},
+          {128, 128, 128, 255}, "RGBA8 sRGB");
+    check(stratus::TextureFormat::R32F, std::array<float, 1>{0.5f}, {128, 0, 0, 255}, "R32F");
+    check(stratus::TextureFormat::RG16F, std::array<uint16_t, 2>{0x3C00, 0x3800},
+          {255, 128, 0, 255}, "RG16F");
+
+    constexpr std::array<uint8_t, 8> gray{0x10, 0x84, 0x10, 0x84, 0, 0, 0, 0};
+    constexpr Pixel kStored{132, 130, 132, 255};
+    constexpr Pixel kDecoded{59, 57, 59, 255};
+    Block bc2{};
+    std::fill(bc2.begin(), bc2.begin() + 8, uint8_t{0xFF});
+    std::copy(gray.begin(), gray.end(), bc2.begin() + 8);
+    std::copy(gray.begin(), gray.end(), bc3.begin() + kBc3Alpha.size());
+    check(stratus::TextureFormat::BC2, bc2, kStored, "BC2");
+    check(stratus::TextureFormat::BC1Srgb, gray, kDecoded, "BC1 sRGB");
+    check(stratus::TextureFormat::BC2Srgb, bc2, kDecoded, "BC2 sRGB");
+    check(stratus::TextureFormat::BC3Srgb, bc3, kDecoded, "BC3 sRGB");
+    check(stratus::TextureFormat::BC7Srgb, solidBc7Red(), kRed, "BC7 sRGB");
+    check(stratus::TextureFormat::ASTC4x4Srgb, kAstcRed, kRed, "ASTC 4x4 sRGB");
+}
+
+stratus::PipelineHandle targetPipeline(Context& context, const char* fragmentFile,
+                                       const char* entry, stratus::PipelineDesc desc) {
+    desc.vertex = example::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                      "test_targets.vert.spv", "vsMain");
+    desc.fragment =
+        example::loadShader(context.device, stratus::ShaderStage::Fragment, fragmentFile, entry);
+    return context.device.createPipeline(desc);
+}
+
+void fill(stratus::CommandList& commands, stratus::PipelineHandle pipeline,
+          const TargetConstants& constants) {
+    commands.setPipeline(pipeline);
+    commands.setConstants(std::as_bytes(std::span(&constants, 1)));
+    commands.draw(3);
+}
+
+bool nearBytes(std::span<const std::byte> left, std::span<const std::byte> right) {
+    return std::equal(left.begin(), left.end(), right.begin(), right.end(),
+                      [](std::byte a, std::byte b) {
+                          return std::abs(std::to_integer<int>(a) - std::to_integer<int>(b)) <= 1;
+                      });
+}
+
+void testTarget(Context& context, stratus::TextureFormat format, std::span<const std::byte> stored,
+                const Pixel& sampled, const char* name) {
+    const auto target = context.device.createTexture(
+        {.format = format, .width = kSize, .height = kSize, .renderTarget = true});
+    const auto pipeline =
+        targetPipeline(context, "test_targets.frag.spv", "psMain", {.colorFormat = format});
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+    commands->beginRenderPass({.target = target});
+    fill(*commands, pipeline, {{0.6f, 1.0f, 0.2f, 1.0f}, 0.0f});
+    commands->endRenderPass();
+    context.device.endFrame();
+
+    Image pixels(stratus::textureBytes(format, kSize, kSize));
+    context.expect(context.device.readTexture(target, pixels) &&
+                       nearBytes(std::span(pixels).first(stored.size()), stored) &&
+                       nearBytes(std::span(pixels).last(stored.size()), stored),
+                   name);
+    context.expect(matches(sample(context, target, context.nearest, {0.0f, 1.0f}), sampled), name);
+    context.device.destroy(pipeline);
+    context.device.destroy(target);
+}
+
+void testTargets(Context& context) {
+    const auto check = [&](stratus::TextureFormat format, const auto& stored, const Pixel& sampled,
+                           const char* name) {
+        testTarget(context, format, std::as_bytes(std::span(stored)), sampled, name);
+    };
+    constexpr Pixel kColor{153, 255, 51, 255};
+    constexpr Pixel kRedOnly{153, 0, 0, 255};
+    constexpr Pixel kRedGreen{153, 255, 0, 255};
+    check(stratus::TextureFormat::RGBA8, std::array<uint8_t, 4>{153, 255, 51, 255}, kColor,
+          "RGBA8 target");
+    check(stratus::TextureFormat::RGBA8Srgb, std::array<uint8_t, 4>{203, 255, 124, 255}, kColor,
+          "RGBA8 sRGB target");
+    check(stratus::TextureFormat::R8, std::array<uint8_t, 1>{153}, kRedOnly, "R8 target");
+    check(stratus::TextureFormat::RG8, std::array<uint8_t, 2>{153, 255}, kRedGreen, "RG8 target");
+    check(stratus::TextureFormat::RGB565, std::array<uint16_t, 1>{0x9FE6}, {156, 255, 49, 255},
+          "RGB565 target");
+    check(stratus::TextureFormat::R16F, std::array<uint16_t, 1>{0x38CD}, kRedOnly, "R16F target");
+    check(stratus::TextureFormat::RG16F, std::array<uint16_t, 2>{0x38CD, 0x3C00}, kRedGreen,
+          "RG16F target");
+    check(stratus::TextureFormat::RGBA16F, std::array<uint16_t, 4>{0x38CD, 0x3C00, 0x3266, 0x3C00},
+          kColor, "RGBA16F target");
+    check(stratus::TextureFormat::R32F, std::array<float, 1>{0.6f}, kRedOnly, "R32F target");
+}
+
+void testMultipleTargets(Context& context) {
+    const auto first =
+        context.device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
+    const auto second = context.device.createTexture({.format = stratus::TextureFormat::RG16F,
+                                                      .width = kSize,
+                                                      .height = kSize,
+                                                      .renderTarget = true});
+    const std::array<stratus::ColorTarget, 1> written{{{stratus::TextureFormat::RG16F}}};
+    const std::array<stratus::ColorTarget, 1> masked{{{stratus::TextureFormat::RG16F, {}, 0}}};
+    const std::array<stratus::ColorTarget, 1> added{{{stratus::TextureFormat::RG16F,
+                                                      {.enabled = true,
+                                                       .srcColor = stratus::BlendFactor::One,
+                                                       .dstColor = stratus::BlendFactor::One}}}};
+    const auto build = [&](std::span<const stratus::ColorTarget> extra) {
+        return targetPipeline(
+            context, "test_two.frag.spv", "psTwo",
+            {.colorFormat = stratus::TextureFormat::RGBA8, .extraTargets = extra});
+    };
+    const auto both = build(written);
+    const auto firstOnly = build(masked);
+    const auto adding = build(added);
+    const std::array<stratus::TextureHandle, 1> extras{second};
+    const TargetConstants constants{{0.2f, 0.4f, 0.6f, 1.0f}, 0.0f};
+
+    const auto run = [&](stratus::PipelineHandle pipeline, int draws) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return;
+        commands->beginRenderPass({.target = first, .extraTargets = extras});
+        for (int i = 0; i < draws; ++i)
+            fill(*commands, pipeline, constants);
+        commands->endRenderPass();
+        context.device.endFrame();
+    };
+    const auto read = [&](stratus::TextureHandle texture) {
+        return sample(context, texture, context.nearest, {0.0f, 1.0f});
+    };
+
+    run(both, 1);
+    context.expect(matches(read(first), {51, 102, 153, 255}) &&
+                       matches(read(second), {102, 153, 0, 255}),
+                   "two color targets are wrong");
+    run(firstOnly, 1);
+    context.expect(matches(read(first), {51, 102, 153, 255}) &&
+                       matches(read(second), {0, 0, 0, 255}),
+                   "write mask of the second target is ignored");
+    run(adding, 2);
+    context.expect(matches(read(first), {51, 102, 153, 255}) &&
+                       matches(read(second), {204, 255, 0, 255}),
+                   "blending of the second target is wrong");
+
+    context.device.destroy(both);
+    context.device.destroy(firstOnly);
+    context.device.destroy(adding);
+    context.device.destroy(first);
+    context.device.destroy(second);
+}
+
+void testFloatDepth(Context& context) {
+    const auto depth = context.device.createTexture({.format = stratus::TextureFormat::Depth32F,
+                                                     .width = kSize,
+                                                     .height = kSize,
+                                                     .renderTarget = true});
+    const auto pipeline =
+        targetPipeline(context, "test_targets.frag.spv", "psMain",
+                       {.colorFormat = stratus::TextureFormat::RGBA8,
+                        .depthStencil = true,
+                        .depth = {.test = true, .write = true, .compare = stratus::CompareOp::Less},
+                        .depthFormat = stratus::TextureFormat::Depth32F});
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+    commands->beginRenderPass({.target = context.target, .depthStencil = depth});
+    fill(*commands, pipeline, {{0.0f, 1.0f, 0.0f, 1.0f}, 0.25f});
+    fill(*commands, pipeline, {{1.0f, 0.0f, 0.0f, 1.0f}, 0.75f});
+    commands->endRenderPass();
+    context.device.endFrame();
+
+    context.expect(matches(pixelAt(readTarget(context), kHalf, kHalf), kGreen),
+                   "32 bit depth test is wrong");
+    std::vector<float> values(static_cast<size_t>(kSize) * kSize);
+    context.expect(context.device.readTexture(depth, std::as_writable_bytes(std::span(values))) &&
+                       values.front() == 0.25f && values.back() == 0.25f,
+                   "32 bit depth values are wrong");
+    context.device.destroy(pipeline);
+    context.device.destroy(depth);
+}
+
+void testCompressedMips(Context& context) {
+    if (!context.device.supportsFormat(stratus::TextureFormat::BC1)) return;
+    Image data;
+    append(data, kBc1Red, 4);
+    append(data, kBc1Green);
+    append(data, kBc1Blue);
+    append(data, kBc1White);
+    const auto texture = context.device.createTexture({.format = stratus::TextureFormat::BC1,
+                                                       .width = 8,
+                                                       .height = 8,
+                                                       .data = data,
+                                                       .mipLevels = stratus::kFullMipChain});
+    const auto level = [&](float value) {
+        return sample(context, texture, context.nearest, {value, 1.0f});
+    };
+    context.expect(matches(level(0), kRed) && matches(level(1), kGreen) &&
+                       matches(level(2), kBlue) && matches(level(3), kWhite),
+                   "compressed mip levels are wrong");
+
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+    context.expect(
+        commands->updateTexture(texture, {4, 4, 4, 4}, std::as_bytes(std::span(kBc1Green))),
+        "compressed update failed");
+    commands->beginRenderPass({.target = context.target});
+    draw(*commands, context, texture, context.nearest, {0.0f, 1.0f});
+    commands->endRenderPass();
+    context.device.endFrame();
+    const Image image = readTarget(context);
+    context.expect(matches(pixelAt(image, kSize * 3 / 4, kSize * 3 / 4), kGreen) &&
+                       matches(pixelAt(image, kSize / 4, kSize / 4), kRed),
+                   "compressed update landed in the wrong place");
+    context.device.destroy(texture);
+}
+
+void testUpdates(Context& context) {
+    Image red;
+    append(red, kPackedRed, static_cast<size_t>(kSize) * kSize);
+    Image green;
+    append(green, kPackedGreen, static_cast<size_t>(kHalf) * kHalf);
+    Image blue;
+    append(blue, kPackedBlue, static_cast<size_t>(kHalf) * kHalf);
+    const auto texture =
+        context.device.createTexture({.width = kSize, .height = kSize, .data = red});
+    const stratus::TextureRegion corner{kHalf, 0, kHalf, kHalf};
+
+    for (int frame = 0; frame < kUpdateFrames; ++frame) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return;
+        context.expect(commands->updateTexture(texture, corner, green), "update failed");
+        commands->beginRenderPass({.target = context.target});
+        commands->setViewport({.width = kHalf, .height = kSize});
+        draw(*commands, context, texture, context.nearest, {0.0f, 1.0f});
+        commands->endRenderPass();
+        context.expect(commands->updateTexture(texture, corner, blue), "second update failed");
+        commands->beginRenderPass({.target = context.target, .clear = false});
+        commands->setViewport({.x = kHalf, .width = kHalf, .height = kSize});
+        draw(*commands, context, texture, context.nearest, {0.0f, 1.0f});
+        commands->endRenderPass();
+        context.device.endFrame();
+
+        const Image image = readTarget(context);
+        context.expect(matches(pixelAt(image, kSize * 3 / 8, kSize / 4), kGreen) &&
+                           matches(pixelAt(image, kSize * 7 / 8, kSize / 4), kBlue),
+                       "updates did not happen in order");
+        context.expect(matches(pixelAt(image, kSize / 8, kSize / 4), kRed) &&
+                           matches(pixelAt(image, kSize * 7 / 8, kSize * 3 / 4), kRed),
+                       "update touched texels outside its region");
+    }
+    context.device.destroy(texture);
+}
+
+void testSwizzle(Context& context) {
+    using stratus::Swizzle;
+    const auto check = [&](stratus::TextureFormat format, std::array<uint8_t, 2> texel,
+                           const stratus::ComponentMapping& swizzle, const Pixel& wanted) {
+        const auto data =
+            std::as_bytes(std::span(texel)).first(stratus::textureBytes(format, 1, 1));
+        const auto texture = context.device.createTexture(
+            {.format = format, .width = 1, .height = 1, .data = data, .swizzle = swizzle});
+        context.expect(texture &&
+                           matches(sample(context, texture, context.nearest, {0.0f, 1.0f}), wanted),
+                       "swizzle is wrong");
+        context.device.destroy(texture);
+    };
+    check(stratus::TextureFormat::R8, {128, 0},
+          {Swizzle::Red, Swizzle::Red, Swizzle::Red, Swizzle::Red}, {128, 128, 128, 128});
+    check(stratus::TextureFormat::RG8, {200, 100},
+          {Swizzle::Red, Swizzle::Red, Swizzle::Red, Swizzle::Green}, {200, 200, 200, 100});
+    check(stratus::TextureFormat::RG8, {200, 100},
+          {Swizzle::Zero, Swizzle::One, Swizzle::Identity, Swizzle::Alpha}, {0, 255, 0, 255});
+
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    const bool target = static_cast<bool>(context.device.createTexture(
+        {.width = 1, .height = 1, .renderTarget = true, .swizzle = {Swizzle::One}}));
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    context.expect(!target, "a swizzled render target passed");
+}
+
+void testRejected(Context& context) {
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    Image pixel;
+    append(pixel, kPackedRed);
+    const auto texture = context.device.createTexture({.width = 8, .height = 8});
+    const bool shortData =
+        static_cast<bool>(context.device.createTexture({.width = 8, .height = 8, .data = pixel}));
+    const bool tooManyLevels =
+        static_cast<bool>(context.device.createTexture({.width = 8, .height = 8, .mipLevels = 5}));
+    bool inPass = true;
+    bool outside = true;
+    bool wrongSize = true;
+    if (stratus::CommandList* commands = context.device.beginFrame()) {
+        outside = commands->updateTexture(texture, {8, 0, 1, 1}, pixel);
+        wrongSize = commands->updateTexture(texture, {0, 0, 2, 1}, pixel);
+        commands->beginRenderPass({.target = context.target});
+        inPass = commands->updateTexture(texture, {0, 0, 1, 1}, pixel);
+        commands->endRenderPass();
+        context.device.endFrame();
+    }
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+
+    context.expect(texture && !shortData && !tooManyLevels, "bad texture descriptions passed");
+    context.expect(!inPass && !outside && !wrongSize, "bad texture updates passed");
+    context.device.destroy(texture);
+}
+
+bool runBackend(stratus::Backend backend, const char* name, bool validation) {
+    const auto device = stratus::createDevice({.backend = backend, .validation = validation});
+    if (!device) {
+        stratus::logging::error("test", "%s: could not create a device", name);
+        return false;
+    }
+    Context context{*device, name};
+    const auto vertex = example::loadShader(*device, stratus::ShaderStage::Vertex,
+                                            "test_sample.vert.spv", "vsMain");
+    const auto fragment = example::loadShader(*device, stratus::ShaderStage::Fragment,
+                                              "test_sample.frag.spv", "psMain");
+    context.pipeline = device->createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
+    context.target = device->createTexture({.width = kSize, .height = kSize, .renderTarget = true});
+    context.nearest = device->createSampler(
+        {.filter = stratus::Filter::Nearest, .mipFilter = stratus::Filter::Nearest});
+    context.expect(context.pipeline && context.target && context.nearest,
+                   "could not create the scene");
+    if (!context.passed) return false;
+
+    testMipLevels(context);
+    testGeneratedMips(context);
+    testFormats(context);
+    testCompressedMips(context);
+    testUpdates(context);
+    testTargets(context);
+    testMultipleTargets(context);
+    testFloatDepth(context);
+    testSwizzle(context);
+    testRejected(context);
+    device->waitIdle();
+    return context.passed;
+}
+
+struct Case {
+    stratus::Backend backend;
+    const char* name;
+};
+
+const std::vector<Case> kCases{
+    {stratus::Backend::Vulkan, "vulkan"},
+#if defined(STRATUS_HAS_OPENGL)
+    {stratus::Backend::OpenGL, "opengl"},
+#if !defined(_WIN32)
+    {stratus::Backend::OpenGLES, "opengles"},
+#endif
+#endif
+};
+
+} // namespace
+
+int main(int argc, char** argv) {
+    bool validation = false;
+    std::string only;
+    for (int i = 1; i < argc; ++i) {
+        const std::string argument = argv[i];
+        if (argument == "--validation")
+            validation = true;
+        else
+            only = argument;
+    }
+
+    bool passed = true;
+    bool matched = only.empty();
+    for (const Case& test : kCases) {
+        if (!only.empty() && only != test.name) continue;
+        matched = true;
+        const bool ok = runBackend(test.backend, test.name, validation);
+        stratus::logging::info("test", "%s: %s", test.name, ok ? "passed" : "failed");
+        passed &= ok;
+    }
+
+    if (!matched) stratus::logging::error("test", "no backend called %s", only.c_str());
+    return passed && matched ? 0 : 1;
+}

@@ -1,0 +1,178 @@
+#include "texture_format.h"
+#include "stratus/log.h"
+
+#include <algorithm>
+#include <bit>
+
+namespace stratus {
+namespace {
+
+constexpr uint32_t kBlockSize = 4;
+
+} // namespace
+
+FormatBlock formatBlock(TextureFormat format) {
+    switch (format) {
+        case TextureFormat::R8: return {1, 1};
+        case TextureFormat::RG8:
+        case TextureFormat::RGB565:
+        case TextureFormat::R16F: return {1, 2};
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA8Srgb:
+        case TextureFormat::RG16F:
+        case TextureFormat::R32F:
+        case TextureFormat::Depth32F:
+        case TextureFormat::DepthStencil: return {1, 4};
+        case TextureFormat::RGBA16F: return {1, 8};
+        case TextureFormat::BC1:
+        case TextureFormat::BC1Srgb: return {kBlockSize, 8};
+        case TextureFormat::BC2:
+        case TextureFormat::BC2Srgb:
+        case TextureFormat::BC3:
+        case TextureFormat::BC3Srgb:
+        case TextureFormat::BC7:
+        case TextureFormat::BC7Srgb:
+        case TextureFormat::ASTC4x4:
+        case TextureFormat::ASTC4x4Srgb: return {kBlockSize, 16};
+    }
+    return {};
+}
+
+bool isDepth(TextureFormat format) {
+    return format == TextureFormat::DepthStencil || format == TextureFormat::Depth32F;
+}
+
+bool isAstc(TextureFormat format) {
+    return format == TextureFormat::ASTC4x4 || format == TextureFormat::ASTC4x4Srgb;
+}
+
+bool resolvePipelineLayout(const PipelineDesc& desc, const char* tag, PassLayout& layout) {
+    layout = {};
+    layout.window = !desc.colorFormat;
+    layout.hasDepth = desc.depthStencil;
+    if (desc.depthStencil) layout.depth = desc.depthFormat;
+    if (desc.depthStencil && !isDepth(desc.depthFormat)) {
+        logging::error(tag, "the depth format has to be a depth format");
+        return false;
+    }
+    if (!desc.extraTargets.empty() &&
+        (layout.window || desc.extraTargets.size() >= kMaxColorTargets)) {
+        logging::error(tag, "extra color targets need a color format and fit the target limit");
+        return false;
+    }
+    if (desc.colorFormat) layout.colors[0] = *desc.colorFormat;
+    for (const ColorTarget& target : desc.extraTargets)
+        layout.colors[layout.colorCount++] = target.format;
+    for (uint32_t i = 0; i < layout.colorCount; ++i) {
+        if (isDepth(layout.colors[i]) || isCompressed(layout.colors[i])) {
+            logging::error(tag, "that format cannot be a color target");
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isCompressed(TextureFormat format) {
+    return formatBlock(format).size > 1;
+}
+
+uint32_t mipSize(uint32_t size, uint32_t level) {
+    return std::max(size >> level, 1u);
+}
+
+uint32_t fullMipCount(uint32_t width, uint32_t height) {
+    return static_cast<uint32_t>(std::bit_width(std::max(width, height)));
+}
+
+size_t textureBytes(TextureFormat format, uint32_t width, uint32_t height) {
+    const FormatBlock block = formatBlock(format);
+    const size_t across = (width + block.size - 1) / block.size;
+    const size_t down = (height + block.size - 1) / block.size;
+    return across * down * block.bytes;
+}
+
+size_t levelBytes(const TextureShape& shape, uint32_t level) {
+    return textureBytes(shape.format, mipSize(shape.width, level), mipSize(shape.height, level)) *
+           shape.layers;
+}
+
+size_t textureDataBytes(const TextureShape& shape, uint32_t levels) {
+    size_t total = 0;
+    for (uint32_t level = 0; level < levels; ++level)
+        total += levelBytes(shape, level);
+    return total;
+}
+
+bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape) {
+    const bool array = desc.type == TextureType::Texture2DArray;
+    const bool depth = isDepth(desc.format);
+    if (desc.width == 0 || desc.height == 0 || desc.layers == 0 || (!array && desc.layers != 1) ||
+        (desc.renderTarget && array)) {
+        logging::error(tag, "texture size, type and layers do not match");
+        return false;
+    }
+
+    const uint32_t full = fullMipCount(desc.width, desc.height);
+    const uint32_t levels = desc.mipLevels == kFullMipChain ? full : desc.mipLevels;
+    shape = {desc.format, desc.width, desc.height, desc.layers, levels};
+
+    if (depth && (!desc.renderTarget || !desc.data.empty() || levels != 1)) {
+        logging::error(tag, "a depth texture is a 2D render target without data or mipmaps");
+        return false;
+    }
+    if (desc.renderTarget && !depth && (isCompressed(desc.format) || levels != 1)) {
+        logging::error(tag, "a color render target is uncompressed with one mip level");
+        return false;
+    }
+    if (levels > full) {
+        logging::error(tag, "too many mip levels for this size");
+        return false;
+    }
+    if (desc.generateMipmaps &&
+        (isCompressed(desc.format) || desc.data.empty() || (levels == 1 && full != 1))) {
+        logging::error(tag, "generating mipmaps needs uncompressed data and more than one level");
+        return false;
+    }
+    if (desc.renderTarget && desc.swizzle != ComponentMapping{}) {
+        logging::error(tag, "a render target cannot be swizzled");
+        return false;
+    }
+    const size_t expected = textureDataBytes(shape, desc.generateMipmaps ? 1 : levels);
+    if (!desc.data.empty() && desc.data.size() != expected) {
+        logging::error(tag, "texture data size does not match");
+        return false;
+    }
+    return true;
+}
+
+bool validRegion(const TextureShape& shape, const TextureRegion& region, size_t bytes,
+                 const char* tag) {
+    if (isDepth(shape.format) || region.mipLevel >= shape.levels || region.layer >= shape.layers ||
+        region.width == 0 || region.height == 0) {
+        logging::error(tag, "texture region does not exist");
+        return false;
+    }
+    const uint32_t width = mipSize(shape.width, region.mipLevel);
+    const uint32_t height = mipSize(shape.height, region.mipLevel);
+    if (region.x > width || region.width > width - region.x || region.y > height ||
+        region.height > height - region.y) {
+        logging::error(tag, "texture region is out of bounds");
+        return false;
+    }
+    const uint32_t block = formatBlock(shape.format).size;
+    const bool alignedX =
+        region.x % block == 0 && (region.width % block == 0 || region.x + region.width == width);
+    const bool alignedY =
+        region.y % block == 0 && (region.height % block == 0 || region.y + region.height == height);
+    if (!alignedX || !alignedY) {
+        logging::error(tag, "compressed regions have to start and end on 4x4 blocks");
+        return false;
+    }
+    if (bytes != textureBytes(shape.format, region.width, region.height)) {
+        logging::error(tag, "texture region data size does not match");
+        return false;
+    }
+    return true;
+}
+
+} // namespace stratus

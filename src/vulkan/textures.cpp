@@ -1,6 +1,7 @@
 #include "device.h"
 #include "stratus/log.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace stratus::vulkan {
@@ -9,7 +10,8 @@ namespace {
 constexpr uint32_t kBytesPerPixel = 4;
 
 void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
-                VkImageLayout to, VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT) {
+                VkImageLayout to, VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT,
+                uint32_t baseLevel = 0, uint32_t levels = 1) {
     VkImageMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -21,13 +23,33 @@ void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImag
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
-    barrier.subresourceRange = {aspects, 0, 1, 0, layers};
+    barrier.subresourceRange = {aspects, baseLevel, levels, 0, layers};
 
     VkDependencyInfo dependency{};
     dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
     dependency.imageMemoryBarrierCount = 1;
     dependency.pImageMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(commands, &dependency);
+}
+
+void generateLevels(VkCommandBuffer commands, VkImage image, const TextureShape& shape) {
+    for (uint32_t level = 1; level < shape.levels; ++level) {
+        transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, level - 1);
+
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, shape.layers};
+        blit.srcOffsets[1] = {static_cast<int32_t>(mipSize(shape.width, level - 1)),
+                              static_cast<int32_t>(mipSize(shape.height, level - 1)), 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, shape.layers};
+        blit.dstOffsets[1] = {static_cast<int32_t>(mipSize(shape.width, level)),
+                              static_cast<int32_t>(mipSize(shape.height, level)), 1};
+        vkCmdBlitImage(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+
+        transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, level - 1);
+    }
 }
 
 void unpackDepth24(std::span<std::byte> pixels) {
@@ -42,6 +64,55 @@ void unpackDepth24(std::span<std::byte> pixels) {
 }
 
 } // namespace
+
+VkFormat textureFormat(TextureFormat format) {
+    switch (format) {
+        case TextureFormat::RGBA8: return VK_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::RGBA8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
+        case TextureFormat::R8: return VK_FORMAT_R8_UNORM;
+        case TextureFormat::RG8: return VK_FORMAT_R8G8_UNORM;
+        case TextureFormat::RGB565: return VK_FORMAT_R5G6B5_UNORM_PACK16;
+        case TextureFormat::R16F: return VK_FORMAT_R16_SFLOAT;
+        case TextureFormat::RG16F: return VK_FORMAT_R16G16_SFLOAT;
+        case TextureFormat::RGBA16F: return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case TextureFormat::R32F: return VK_FORMAT_R32_SFLOAT;
+        case TextureFormat::BC1: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+        case TextureFormat::BC1Srgb: return VK_FORMAT_BC1_RGBA_SRGB_BLOCK;
+        case TextureFormat::BC2: return VK_FORMAT_BC2_UNORM_BLOCK;
+        case TextureFormat::BC2Srgb: return VK_FORMAT_BC2_SRGB_BLOCK;
+        case TextureFormat::BC3: return VK_FORMAT_BC3_UNORM_BLOCK;
+        case TextureFormat::BC3Srgb: return VK_FORMAT_BC3_SRGB_BLOCK;
+        case TextureFormat::BC7: return VK_FORMAT_BC7_UNORM_BLOCK;
+        case TextureFormat::BC7Srgb: return VK_FORMAT_BC7_SRGB_BLOCK;
+        case TextureFormat::ASTC4x4: return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        case TextureFormat::ASTC4x4Srgb: return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+        case TextureFormat::Depth32F: return VK_FORMAT_D32_SFLOAT;
+        case TextureFormat::DepthStencil: return VK_FORMAT_UNDEFINED;
+    }
+    return VK_FORMAT_UNDEFINED;
+}
+
+VkComponentSwizzle componentSwizzle(Swizzle swizzle) {
+    switch (swizzle) {
+        case Swizzle::Identity: return VK_COMPONENT_SWIZZLE_IDENTITY;
+        case Swizzle::Zero: return VK_COMPONENT_SWIZZLE_ZERO;
+        case Swizzle::One: return VK_COMPONENT_SWIZZLE_ONE;
+        case Swizzle::Red: return VK_COMPONENT_SWIZZLE_R;
+        case Swizzle::Green: return VK_COMPONENT_SWIZZLE_G;
+        case Swizzle::Blue: return VK_COMPONENT_SWIZZLE_B;
+        case Swizzle::Alpha: return VK_COMPONENT_SWIZZLE_A;
+    }
+    return VK_COMPONENT_SWIZZLE_IDENTITY;
+}
+
+VkImageAspectFlags depthAspects(VkFormat format) {
+    if (format == VK_FORMAT_D32_SFLOAT) return VK_IMAGE_ASPECT_DEPTH_BIT;
+    return VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+}
+
+VkFormat VulkanDevice::depthFormatFor(TextureFormat format) const {
+    return format == TextureFormat::DepthStencil ? m_depthFormat : textureFormat(format);
+}
 
 bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record) {
     VkCommandBufferAllocateInfo allocateInfo{};
@@ -76,20 +147,51 @@ bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record
     return ok;
 }
 
-bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc) {
+bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureShape& shape,
+                                 bool generate) {
     return submitOnce([&](VkCommandBuffer commands) {
-        transition(commands, image, desc.layers, VK_IMAGE_LAYOUT_UNDEFINED,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_UNDEFINED,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                   shape.levels);
 
-        VkBufferImageCopy region{};
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, desc.layers};
-        region.imageExtent = {desc.width, desc.height, 1};
-        vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
-                               &region);
+        std::vector<VkBufferImageCopy> regions(generate ? 1 : shape.levels);
+        VkDeviceSize offset = 0;
+        for (uint32_t level = 0; level < regions.size(); ++level) {
+            regions[level].bufferOffset = offset;
+            regions[level].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, shape.layers};
+            regions[level].imageExtent = {mipSize(shape.width, level), mipSize(shape.height, level),
+                                          1};
+            offset += levelBytes(shape, level);
+        }
+        vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                               static_cast<uint32_t>(regions.size()), regions.data());
+        if (generate) generateLevels(commands, image, shape);
 
-        transition(commands, image, desc.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                   shape.levels);
     });
+}
+
+bool VulkanDevice::supportsFormat(TextureFormat format) const {
+    if (isDepth(format)) return true;
+    if (isAstc(format) && !m_hasAstc) return false;
+    if (isCompressed(format) && !isAstc(format) && !m_hasBc) return false;
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(m_device.physical_device.physical_device,
+                                        textureFormat(format), &properties);
+    VkFormatFeatureFlags kNeeded = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if (format != TextureFormat::R32F) kNeeded |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (properties.optimalTilingFeatures & kNeeded) == kNeeded;
+}
+
+bool VulkanDevice::canGenerateMipmaps(VkFormat format) const {
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(m_device.physical_device.physical_device, format,
+                                        &properties);
+    constexpr VkFormatFeatureFlags kNeeded =
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    return (properties.optimalTilingFeatures & kNeeded) == kNeeded;
 }
 
 bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
@@ -99,7 +201,8 @@ bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
         return false;
     }
     const VkExtent2D extent = found->second.extent;
-    const size_t expected = static_cast<size_t>(extent.width) * extent.height * kBytesPerPixel;
+    const TextureShape shape = found->second.shape;
+    const size_t expected = levelBytes(shape, 0);
     if (pixels.size() != expected) {
         logging::error("vk", "readback buffer size does not match the texture");
         return false;
@@ -123,8 +226,8 @@ bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
 
     const VkImage image = found->second.image;
     const bool depth = found->second.depth;
-    const VkImageAspectFlags aspects =
-        depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    const VkImageAspectFlags aspects = depth ? depthAspects(depthFormatFor(shape.format))
+                                             : VkImageAspectFlags{VK_IMAGE_ASPECT_COLOR_BIT};
     bool ok = submitOnce([&](VkCommandBuffer commands) {
                   transition(commands, image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects);
@@ -142,7 +245,8 @@ bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
               }) &&
               check(vmaCopyAllocationToMemory(m_allocator, allocation, 0, pixels.data(), expected),
                     "vmaCopyAllocationToMemory");
-    if (ok && depth && m_depthFormat == VK_FORMAT_D24_UNORM_S8_UINT) unpackDepth24(pixels);
+    if (ok && depth && depthFormatFor(shape.format) == VK_FORMAT_D24_UNORM_S8_UINT)
+        unpackDepth24(pixels);
     vmaDestroyBuffer(m_allocator, readback, allocation);
     return ok;
 }
@@ -151,7 +255,8 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
     VkImageCreateInfo imageInfo{};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = m_depthFormat;
+    const VkFormat format = depthFormatFor(desc.format);
+    imageInfo.format = format;
     imageInfo.extent = {desc.width, desc.height, 1};
     imageInfo.mipLevels = 1;
     imageInfo.arrayLayers = 1;
@@ -167,17 +272,18 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
     texture.extent = {desc.width, desc.height};
     texture.renderTarget = true;
     texture.depth = true;
+    texture.shape = {desc.format, desc.width, desc.height};
     if (!check(vmaCreateImage(m_allocator, &imageInfo, &imageAllocation, &texture.image,
                               &texture.allocation, nullptr),
                "vmaCreateImage"))
         return {};
 
-    constexpr VkImageAspectFlags kAspects = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    const VkImageAspectFlags kAspects = depthAspects(format);
     VkImageViewCreateInfo viewInfo{};
     viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     viewInfo.image = texture.image;
     viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    viewInfo.format = m_depthFormat;
+    viewInfo.format = format;
     viewInfo.subresourceRange = {kAspects, 0, 1, 0, 1};
 
     VkImageViewCreateInfo sampleInfo = viewInfo;
@@ -205,32 +311,41 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
 }
 
 TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
+    TextureShape shape;
+    if (!resolveTexture(desc, "vk", shape)) return {};
+    if (isDepth(shape.format)) return createDepthTexture(desc);
+    if (!supportsFormat(shape.format)) {
+        logging::error("vk", "texture format is not supported by this adapter");
+        return {};
+    }
+    const VkFormat format = textureFormat(shape.format);
+    if (desc.generateMipmaps && !canGenerateMipmaps(format)) {
+        logging::error("vk", "mipmaps cannot be generated for this format");
+        return {};
+    }
+    if (desc.renderTarget) {
+        VkFormatProperties properties{};
+        vkGetPhysicalDeviceFormatProperties(m_device.physical_device.physical_device, format,
+                                            &properties);
+        if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+            logging::error("vk", "that format cannot be rendered to on this adapter");
+            return {};
+        }
+    }
     const bool array = desc.type == TextureType::Texture2DArray;
-    const size_t expected =
-        static_cast<size_t>(desc.width) * desc.height * desc.layers * kBytesPerPixel;
-    const bool depth = desc.format == TextureFormat::DepthStencil;
-    if (depth && (!desc.renderTarget || !desc.data.empty() || array || desc.layers != 1)) {
-        logging::error("vk", "a depth texture is a 2D render target without data");
-        return {};
-    }
-    if (depth) return createDepthTexture(desc);
-    const bool empty = desc.renderTarget && desc.data.empty();
-    if (expected == 0 || (!empty && desc.data.size() != expected) || (!array && desc.layers != 1) ||
-        (desc.renderTarget && array)) {
-        logging::error("vk", "texture size, layers and data do not match");
-        return {};
-    }
+    const size_t expected = textureDataBytes(shape, desc.generateMipmaps ? 1 : shape.levels);
 
     VkImageCreateInfo imageInfo{};
     imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     imageInfo.imageType = VK_IMAGE_TYPE_2D;
-    imageInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+    imageInfo.format = format;
     imageInfo.extent = {desc.width, desc.height, 1};
-    imageInfo.mipLevels = 1;
+    imageInfo.mipLevels = shape.levels;
     imageInfo.arrayLayers = desc.layers;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if (desc.generateMipmaps) imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (desc.renderTarget)
         imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 
@@ -240,6 +355,7 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     Texture texture;
     texture.extent = {desc.width, desc.height};
     texture.renderTarget = desc.renderTarget;
+    texture.shape = shape;
     if (!check(vmaCreateImage(m_allocator, &imageInfo, &imageAllocation, &texture.image,
                               &texture.allocation, nullptr),
                "vmaCreateImage"))
@@ -254,8 +370,8 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     stagingAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
     stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
 
-    const std::vector<std::byte> zeros(empty ? expected : 0);
-    const std::span<const std::byte> source = empty ? std::span(zeros) : desc.data;
+    const std::vector<std::byte> zeros(desc.data.empty() ? expected : 0);
+    const std::span<const std::byte> source = desc.data.empty() ? std::span(zeros) : desc.data;
 
     VkBuffer staging = VK_NULL_HANDLE;
     VmaAllocation stagingAllocation = VK_NULL_HANDLE;
@@ -265,7 +381,7 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
               "vmaCreateBuffer") &&
         check(vmaCopyMemoryToAllocation(m_allocator, source.data(), stagingAllocation, 0, expected),
               "vmaCopyMemoryToAllocation") &&
-        uploadTexture(texture.image, staging, desc);
+        uploadTexture(texture.image, staging, shape, desc.generateMipmaps);
     vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
 
     if (ok) {
@@ -274,7 +390,9 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
         viewInfo.image = texture.image;
         viewInfo.viewType = array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = imageInfo.format;
-        viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, desc.layers};
+        viewInfo.components = {componentSwizzle(desc.swizzle.r), componentSwizzle(desc.swizzle.g),
+                               componentSwizzle(desc.swizzle.b), componentSwizzle(desc.swizzle.a)};
+        viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, shape.levels, 0, desc.layers};
         ok = check(vkCreateImageView(m_device.device, &viewInfo, nullptr, &texture.view),
                    "vkCreateImageView");
     }
@@ -286,6 +404,46 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
     return {id};
+}
+
+bool VulkanDevice::updateTexture(TextureHandle texture, const TextureRegion& region,
+                                 std::span<const std::byte> data) {
+    const auto found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || found == m_textures.end()) {
+        logging::error("vk", "textures are updated inside a frame, outside a render pass");
+        return false;
+    }
+    const Texture& target = found->second;
+    if (!validRegion(target.shape, region, data.size(), "vk")) return false;
+
+    const BufferSlice slice =
+        m_staging[m_frameIndex].reserve(BufferUsage::Storage, data.size(), [&](size_t capacity) {
+            return allocateBuffer(capacity, BufferUsage::Storage, true, true);
+        });
+    if (!slice) return false;
+    const Buffer& staging = m_buffers.at(slice.buffer.id);
+    if (!check(vmaCopyMemoryToAllocation(m_allocator, data.data(), staging.allocation, slice.offset,
+                                         data.size()),
+               "vmaCopyMemoryToAllocation"))
+        return false;
+
+    const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
+    transition(commands, target.image, target.shape.layers,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_IMAGE_ASPECT_COLOR_BIT, 0, target.shape.levels);
+
+    VkBufferImageCopy copy{};
+    copy.bufferOffset = slice.offset;
+    copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, region.mipLevel, region.layer, 1};
+    copy.imageOffset = {static_cast<int32_t>(region.x), static_cast<int32_t>(region.y), 0};
+    copy.imageExtent = {region.width, region.height, 1};
+    vkCmdCopyBufferToImage(commands, staging.handle, target.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+
+    transition(commands, target.image, target.shape.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+               target.shape.levels);
+    return true;
 }
 
 SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
@@ -301,6 +459,13 @@ SamplerHandle VulkanDevice::createSampler(const SamplerDesc& desc) {
     info.addressModeU = address;
     info.addressModeV = address;
     info.addressModeW = address;
+    info.mipmapMode = desc.mipFilter == Filter::Linear ? VK_SAMPLER_MIPMAP_MODE_LINEAR
+                                                       : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    info.maxAnisotropy = std::clamp(desc.maxAnisotropy, 1.0f, m_maxAnisotropy);
+    info.anisotropyEnable = info.maxAnisotropy > 1.0f;
+    info.mipLodBias = std::clamp(desc.lodBias, -m_maxLodBias, m_maxLodBias);
+    info.minLod = desc.minLod;
+    info.maxLod = desc.maxLod;
 
     VkSampler sampler = VK_NULL_HANDLE;
     if (!check(vkCreateSampler(m_device.device, &info, nullptr, &sampler), "vkCreateSampler"))

@@ -54,6 +54,7 @@ endif()
 add_library(stratus STATIC
     src/device.cpp
     src/log.cpp
+    src/texture_format.cpp
     src/platform/platform_factory.cpp
     src/platform/impl/platform_${STRATUS_PLATFORM}.cpp
     src/vulkan/allocator.cpp
@@ -154,6 +155,18 @@ if(STRATUS_BUILD_EXAMPLES)
     stratus_add_shader(render_test tests/state.hlsl ps_6_0 psMain test_state.frag.spv)
     stratus_add_shader(render_test tests/point.hlsl vs_6_0 vsMain test_point.vert.spv)
     stratus_add_shader(render_test tests/point.hlsl ps_6_0 psMain test_point.frag.spv)
+    add_executable(texture_test tests/texture_test.cpp)
+    target_link_libraries(texture_test PRIVATE stratus_example)
+    if(STRATUS_OPENGL)
+        target_compile_definitions(texture_test PRIVATE STRATUS_HAS_OPENGL)
+    endif()
+    stratus_add_shader(texture_test tests/sample.hlsl vs_6_0 vsMain test_sample.vert.spv)
+    stratus_add_shader(texture_test tests/sample.hlsl ps_6_0 psMain test_sample.frag.spv)
+
+    stratus_add_shader(texture_test tests/targets.hlsl vs_6_0 vsMain test_targets.vert.spv)
+    stratus_add_shader(texture_test tests/targets.hlsl ps_6_0 psMain test_targets.frag.spv)
+    stratus_add_shader(texture_test tests/targets.hlsl ps_6_0 psTwo test_two.frag.spv)
+
     set(test_backends vulkan)
     if(STRATUS_OPENGL)
         list(APPEND test_backends opengl)
@@ -163,6 +176,7 @@ if(STRATUS_BUILD_EXAMPLES)
     endif()
     foreach(backend ${test_backends})
         add_test(NAME render.${backend} COMMAND render_test ${backend})
+        add_test(NAME texture.${backend} COMMAND texture_test ${backend})
     endforeach()
 
     set(miku_data "${PROJECT_SOURCE_DIR}/examples/miku/miku.bin")

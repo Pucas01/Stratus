@@ -83,6 +83,22 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     VkPhysicalDeviceFeatures optional{};
     optional.largePoints = VK_TRUE;
     physical.value().enable_features_if_present(optional);
+
+    VkPhysicalDeviceFeatures independent{};
+    independent.independentBlend = VK_TRUE;
+    m_hasIndependentBlend = physical.value().enable_features_if_present(independent);
+    VkPhysicalDeviceFeatures bc{};
+    bc.textureCompressionBC = VK_TRUE;
+    m_hasBc = physical.value().enable_features_if_present(bc);
+    VkPhysicalDeviceFeatures astc{};
+    astc.textureCompressionASTC_LDR = VK_TRUE;
+    m_hasAstc = physical.value().enable_features_if_present(astc);
+    VkPhysicalDeviceFeatures anisotropy{};
+    anisotropy.samplerAnisotropy = VK_TRUE;
+    const VkPhysicalDeviceLimits& limits = physical.value().properties.limits;
+    if (physical.value().enable_features_if_present(anisotropy))
+        m_maxAnisotropy = limits.maxSamplerAnisotropy;
+    m_maxLodBias = limits.maxSamplerLodBias;
     m_adapterName = physical.value().name;
     logging::info("vk", "using %s", m_adapterName.c_str());
 

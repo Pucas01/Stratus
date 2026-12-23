@@ -2,6 +2,7 @@
 
 #include "platform/iplatform.h"
 #include "stratus/stratus.h"
+#include "texture_format.h"
 #include "transient_pool.h"
 
 #include <VkBootstrap.h>
@@ -29,6 +30,8 @@ inline constexpr VkShaderStageFlags kConstantStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 bool check(VkResult result, const char* what);
+VkFormat textureFormat(TextureFormat format);
+VkImageAspectFlags depthAspects(VkFormat format);
 
 class VulkanDevice final : public Device, public CommandList {
 public:
@@ -46,6 +49,7 @@ public:
     void destroy(ShaderHandle shader) override;
     void destroy(PipelineHandle pipeline) override;
 
+    bool supportsFormat(TextureFormat format) const override;
     void resize(uint32_t width, uint32_t height) override;
     CommandList* beginFrame() override;
     void endFrame() override;
@@ -64,6 +68,8 @@ public:
     void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
     void setStencilReference(uint8_t reference) override;
+    bool updateTexture(TextureHandle texture, const TextureRegion& region,
+                       std::span<const std::byte> data) override;
     void setViewport(const Viewport& viewport) override;
     void setScissor(const Rect& scissor) override;
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
@@ -97,13 +103,13 @@ private:
         VkExtent2D extent{};
         bool renderTarget = false;
         bool depth = false;
+        TextureShape shape;
     };
 
     struct Pipeline {
         VkPipeline handle = VK_NULL_HANDLE;
-        bool drawsToTexture = false;
+        PassLayout layout;
         uint32_t vertexSlots = 0;
-        bool depthStencil = false;
     };
 
     struct Shader {
@@ -122,13 +128,17 @@ private:
     void presentImage();
     TextureHandle createDepthTexture(const TextureDesc& desc);
     bool submitOnce(const std::function<void(VkCommandBuffer)>& record);
-    bool uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc);
+    bool uploadTexture(VkImage image, VkBuffer staging, const TextureShape& shape, bool generate);
     void resetBindings();
     bool flushBindings();
     bool prepareDraw();
+    bool isTarget(uint32_t texture) const;
+    VkFormat depthFormatFor(TextureFormat format) const;
     VkImageView bindDepthStencil(TextureHandle texture, VkExtent2D extent);
     void chooseDepthFormat();
-    BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
+    BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
+                                bool staging = false);
+    bool canGenerateMipmaps(VkFormat format) const;
     VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
     void writeSet(uint32_t group, VkDescriptorSet set);
     bool createAllocator();
@@ -141,6 +151,10 @@ private:
     bool m_vsync = true;
     bool m_headless = false;
     bool m_inPass = false;
+    bool m_hasBc = false;
+    bool m_hasAstc = false;
+    float m_maxAnisotropy = 1.0f;
+    float m_maxLodBias = 0.0f;
     std::string m_adapterName;
 
     vkb::Instance m_instance;
@@ -157,11 +171,15 @@ private:
     std::array<Frame, kFramesInFlight> m_frames{};
     uint32_t m_frameIndex = 0;
     std::array<TransientPool, kFramesInFlight> m_transient;
+    std::array<TransientPool, kFramesInFlight> m_staging;
     uint32_t m_imageIndex = 0;
     VkImageLayout m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     bool m_swapchainDirty = false;
     bool m_recording = false;
     uint32_t m_target = 0;
+    std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};
+    PassLayout m_passLayout;
+    bool m_hasIndependentBlend = false;
     bool m_pipelineMatchesPass = false;
     uint32_t m_pipeline = 0;
     uint32_t m_vertexSlots = 0;

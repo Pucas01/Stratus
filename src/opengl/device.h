@@ -4,6 +4,7 @@
 #include "opengl/translate.h"
 #include "platform/gl_context.h"
 #include "stratus/stratus.h"
+#include "texture_format.h"
 #include "transient_pool.h"
 
 #include <array>
@@ -15,6 +16,12 @@
 namespace stratus::opengl {
 
 inline constexpr uint32_t kFramesInFlight = 2;
+
+struct GlFormat {
+    GLenum internal = 0;
+    GLenum layout = 0;
+    GLenum type = 0;
+};
 
 class OpenGLDevice final : public Device, public CommandList {
 public:
@@ -32,6 +39,7 @@ public:
     void destroy(ShaderHandle shader) override;
     void destroy(PipelineHandle pipeline) override;
 
+    bool supportsFormat(TextureFormat format) const override;
     void resize(uint32_t width, uint32_t height) override;
     CommandList* beginFrame() override;
     void endFrame() override;
@@ -50,6 +58,8 @@ public:
     void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
     void setStencilReference(uint8_t reference) override;
+    bool updateTexture(TextureHandle texture, const TextureRegion& region,
+                       std::span<const std::byte> data) override;
     void setViewport(const Viewport& viewport) override;
     void setScissor(const Rect& scissor) override;
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
@@ -65,6 +75,7 @@ private:
         uint32_t width = 0;
         uint32_t height = 0;
         bool depth = false;
+        TextureShape shape;
     };
 
     struct Buffer {
@@ -89,15 +100,13 @@ private:
         GLuint program = 0;
         GLint baseInstance = -1;
         std::vector<SamplerBinding> samplers;
-        bool drawsToTexture = false;
+        PassLayout layout;
         std::vector<VertexBufferLayout> vertexBuffers;
         std::vector<VertexAttribute> attributes;
-        bool depthStencil = false;
-        BlendState blend;
         DepthState depth;
         StencilState stencil;
         CullMode cull = CullMode::None;
-        uint8_t colorWriteMask = kColorAll;
+        std::vector<ColorTarget> targets;
         PrimitiveTopology topology = PrimitiveTopology::Triangles;
     };
 
@@ -105,10 +114,15 @@ private:
 
     bool init(const DeviceDesc& desc);
     bool createDefaultResources();
+    void queryExtensions();
+    void writeRegion(const Texture& texture, const TextureRegion& region,
+                     std::span<const std::byte> data);
     bool resizeBackbuffer();
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, const void* data, bool transient);
     void bindSamplers(const Pipeline& pipeline);
     void bindBuffers();
+    bool isTarget(uint32_t texture) const;
+    bool readColor(const Texture& texture, std::span<std::byte> pixels);
     bool readDepth(const Texture& texture, std::span<std::byte> pixels);
     bool createDepthReadProgram();
     void applyState(const Pipeline& pipeline);
@@ -121,6 +135,11 @@ private:
     bool m_es = false;
     bool m_headless = false;
     bool m_inPass = false;
+    bool m_hasS3tc = false;
+    bool m_hasS3tcSrgb = false;
+    bool m_hasBptc = false;
+    bool m_hasAstc = false;
+    float m_maxAnisotropy = 1.0f;
     std::string m_adapterName;
 
     uint32_t m_width = 0;
@@ -138,6 +157,8 @@ private:
     VertexBinding m_indexBinding;
     IndexType m_indexType = IndexType::Uint16;
     uint32_t m_target = 0;
+    std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};
+    PassLayout m_passLayout;
     GLuint m_framebuffer = 0;
     GLuint m_colorBuffer = 0;
     GLuint m_vertexArray = 0;
