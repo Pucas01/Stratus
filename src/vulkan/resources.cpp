@@ -203,15 +203,18 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
         return {};
     }
 
+    const Shader& vertexShader = vertex->second;
+    const Shader& fragmentShader = fragment->second;
+
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vertex->second.module;
-    stages[0].pName = vertex->second.entryPoint.c_str();
+    stages[0].module = vertexShader.module;
+    stages[0].pName = vertexShader.entryPoint.c_str();
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = fragment->second.module;
-    stages[1].pName = fragment->second.entryPoint.c_str();
+    stages[1].module = fragmentShader.module;
+    stages[1].pName = fragmentShader.entryPoint.c_str();
 
     PassLayout layout;
     if (!resolvePipelineLayout(desc, "vk", layout)) return {};
