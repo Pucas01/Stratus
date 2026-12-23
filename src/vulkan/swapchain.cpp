@@ -1,0 +1,70 @@
+#include "device.h"
+
+#include <cstdio>
+
+namespace stratus::vulkan {
+
+void VulkanDevice::resize(uint32_t width, uint32_t height) {
+    m_requestedExtent = {width, height};
+    m_swapchainDirty = true;
+}
+
+void VulkanDevice::destroySwapchainViews() {
+    for (VkImageView view : m_imageViews)
+        vkDestroyImageView(m_device.device, view, nullptr);
+    for (VkSemaphore semaphore : m_renderFinished)
+        vkDestroySemaphore(m_device.device, semaphore, nullptr);
+    m_imageViews.clear();
+    m_renderFinished.clear();
+    m_images.clear();
+}
+
+bool VulkanDevice::recreateSwapchain() {
+    VkSurfaceCapabilitiesKHR capabilities{};
+    if (!check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_device.physical_device.physical_device,
+                                                         m_surface, &capabilities),
+               "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+        return false;
+
+    const VkExtent2D extent = m_requestedExtent;
+    if (extent.width == 0 || extent.height == 0 || capabilities.maxImageExtent.width == 0 ||
+        capabilities.maxImageExtent.height == 0) {
+        m_swapchainDirty = true;
+        return true;
+    }
+
+    vkDeviceWaitIdle(m_device.device);
+
+    auto swapchain =
+        vkb::SwapchainBuilder(m_device)
+            .set_desired_extent(extent.width, extent.height)
+            .set_desired_format({VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR})
+            .set_desired_present_mode(m_vsync ? VK_PRESENT_MODE_FIFO_KHR
+                                              : VK_PRESENT_MODE_MAILBOX_KHR)
+            .set_old_swapchain(m_swapchain)
+            .build();
+    if (!swapchain) {
+        std::fprintf(stderr, "[stratus] swapchain: %s\n", swapchain.error().message().c_str());
+        return false;
+    }
+
+    destroySwapchainViews();
+    vkb::destroy_swapchain(m_swapchain);
+    m_swapchain = swapchain.value();
+    m_images = m_swapchain.get_images().value();
+    m_imageViews = m_swapchain.get_image_views().value();
+
+    VkSemaphoreCreateInfo semaphoreInfo{};
+    semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    m_renderFinished.resize(m_images.size(), VK_NULL_HANDLE);
+    for (VkSemaphore& semaphore : m_renderFinished) {
+        if (!check(vkCreateSemaphore(m_device.device, &semaphoreInfo, nullptr, &semaphore),
+                   "vkCreateSemaphore"))
+            return false;
+    }
+
+    m_swapchainDirty = false;
+    return true;
+}
+
+} // namespace stratus::vulkan

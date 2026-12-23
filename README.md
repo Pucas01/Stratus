@@ -1,0 +1,17 @@
+# Stratus
+
+Stratus is a small cross-platform rendering hardware interface.
+
+**Supported platforms:** Linux. and maybe windows if your lucky
+
+### Backends
+
+- **Vulkan**
+- **Metal** (planned)
+- **OpenGL** (planned)
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to build it and run the examples.
+
+### License
+
+Stratus is licensed under the [MIT](LICENSE). This does not cover [`examples/miku/miku.bin`](examples/miku/NOTICE.md).
