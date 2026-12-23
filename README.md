@@ -1,4 +1,6 @@
-# Stratus
+<h1 align="center">
+  <img src="assets/logo.svg" alt="Stratus" width="480">
+</h1>
 
 Stratus is a small cross-platform rendering hardware interface.
 
