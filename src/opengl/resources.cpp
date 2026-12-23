@@ -424,6 +424,11 @@ void OpenGLDevice::deleteReadback(const Readback& readback) {
 }
 
 void OpenGLDevice::destroy(ReadbackHandle readback) {
+    const std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock) {
+        retire([this, readback] { destroy(readback); });
+        return;
+    }
     const Scope scope(*this);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end()) return;
@@ -634,6 +639,11 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 }
 
 void OpenGLDevice::destroy(BufferHandle buffer) {
+    const std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock) {
+        retire([this, buffer] { destroy(buffer); });
+        return;
+    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_buffers.find(buffer.id);
@@ -643,6 +653,11 @@ void OpenGLDevice::destroy(BufferHandle buffer) {
 }
 
 void OpenGLDevice::destroy(TextureHandle texture) {
+    const std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock) {
+        retire([this, texture] { destroy(texture); });
+        return;
+    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_textures.find(texture.id);
@@ -653,6 +668,11 @@ void OpenGLDevice::destroy(TextureHandle texture) {
 }
 
 void OpenGLDevice::destroy(SamplerHandle sampler) {
+    const std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock) {
+        retire([this, sampler] { destroy(sampler); });
+        return;
+    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_samplers.find(sampler.id);
@@ -662,6 +682,11 @@ void OpenGLDevice::destroy(SamplerHandle sampler) {
 }
 
 void OpenGLDevice::destroy(ShaderHandle shader) {
+    const std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock) {
+        retire([this, shader] { destroy(shader); });
+        return;
+    }
     const Scope scope(*this);
     auto found = m_shaders.find(shader.id);
     if (found == m_shaders.end()) return;
@@ -670,6 +695,11 @@ void OpenGLDevice::destroy(ShaderHandle shader) {
 }
 
 void OpenGLDevice::destroy(PipelineHandle pipeline) {
+    const std::unique_lock lock(m_mutex, std::try_to_lock);
+    if (!lock) {
+        retire([this, pipeline] { destroy(pipeline); });
+        return;
+    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_pipelines.find(pipeline.id);

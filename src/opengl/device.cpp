@@ -124,7 +124,19 @@ void OpenGLDevice::setVsync(bool vsync) {
 
 void OpenGLDevice::acquire() {
     m_mutex.lock();
-    if (m_contextDepth++ == 0) m_context->makeCurrent();
+    if (m_contextDepth++ != 0) return;
+    m_context->makeCurrent();
+    std::vector<std::function<void()>> retired;
+    {
+        const std::lock_guard lock(m_retiredMutex);
+        retired.swap(m_retired);
+    }
+    for (const std::function<void()>& destroyRetired : retired) destroyRetired();
+}
+
+void OpenGLDevice::retire(std::function<void()> destroyLater) {
+    const std::lock_guard lock(m_retiredMutex);
+    m_retired.push_back(std::move(destroyLater));
 }
 
 void OpenGLDevice::release() {

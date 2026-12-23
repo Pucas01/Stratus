@@ -10,6 +10,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -187,6 +188,7 @@ private:
 
     void acquire();
     void release();
+    void retire(std::function<void()> destroyLater);
 
     bool init(const DeviceDesc& desc);
     bool createDefaultResources();
@@ -209,6 +211,8 @@ private:
     bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
 
     std::recursive_mutex m_mutex;
+    std::mutex m_retiredMutex;
+    std::vector<std::function<void()>> m_retired;
     uint32_t m_contextDepth = 0;
     std::unique_ptr<platform::IGlContext> m_context;
     Functions m_gl;
