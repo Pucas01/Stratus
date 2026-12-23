@@ -30,7 +30,29 @@ struct NativeWindow {
     void* window = nullptr;
 };
 
+enum class TextureType {
+    Texture2D,
+    Texture2DArray,
+};
+
+enum class TextureFormat {
+    RGBA8,
+};
+
+enum class Filter {
+    Nearest,
+    Linear,
+};
+
+enum class AddressMode {
+    Repeat,
+    ClampToEdge,
+};
+
 inline constexpr uint32_t kMaxConstantBytes = 128;
+inline constexpr uint32_t kMaxTextureSlots = 8;
+inline constexpr uint32_t kMaxSamplerSlots = 8;
+inline constexpr uint32_t kMaxBufferSlots = 4;
 
 struct ShaderHandle {
     uint32_t id = 0;
@@ -43,6 +65,16 @@ struct PipelineHandle {
 };
 
 struct BufferHandle {
+    uint32_t id = 0;
+    explicit operator bool() const { return id != 0; }
+};
+
+struct TextureHandle {
+    uint32_t id = 0;
+    explicit operator bool() const { return id != 0; }
+};
+
+struct SamplerHandle {
     uint32_t id = 0;
     explicit operator bool() const { return id != 0; }
 };
@@ -67,6 +99,20 @@ struct BufferDesc {
     std::span<const std::byte> data;
 };
 
+struct TextureDesc {
+    TextureType type = TextureType::Texture2D;
+    TextureFormat format = TextureFormat::RGBA8;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t layers = 1;
+    std::span<const std::byte> data;
+};
+
+struct SamplerDesc {
+    Filter filter = Filter::Linear;
+    AddressMode address = AddressMode::ClampToEdge;
+};
+
 struct ShaderDesc {
     ShaderStage stage = ShaderStage::Vertex;
     std::span<const std::byte> code;
@@ -85,7 +131,9 @@ public:
     virtual void beginRenderPass(const Color& clear) = 0;
     virtual void endRenderPass() = 0;
     virtual void setPipeline(PipelineHandle pipeline) = 0;
-    virtual void setBuffer(BufferHandle buffer) = 0;
+    virtual void setTexture(uint32_t slot, TextureHandle texture) = 0;
+    virtual void setSampler(uint32_t slot, SamplerHandle sampler) = 0;
+    virtual void setBuffer(uint32_t slot, BufferHandle buffer) = 0;
     virtual void setConstants(std::span<const std::byte> data) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
                       uint32_t firstInstance = 0) = 0;
@@ -96,9 +144,13 @@ public:
     virtual ~Device() = default;
 
     virtual BufferHandle createBuffer(const BufferDesc& desc) = 0;
+    virtual TextureHandle createTexture(const TextureDesc& desc) = 0;
+    virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
     virtual ShaderHandle createShader(const ShaderDesc& desc) = 0;
     virtual PipelineHandle createPipeline(const PipelineDesc& desc) = 0;
     virtual void destroy(BufferHandle buffer) = 0;
+    virtual void destroy(TextureHandle texture) = 0;
+    virtual void destroy(SamplerHandle sampler) = 0;
     virtual void destroy(ShaderHandle shader) = 0;
     virtual void destroy(PipelineHandle pipeline) = 0;
 

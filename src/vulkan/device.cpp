@@ -78,7 +78,8 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_presentQueue = presentQueue.value();
     m_graphicsFamily = m_device.get_queue_index(vkb::QueueType::graphics).value();
 
-    return createAllocator() && createLayouts() && createFrames() && recreateSwapchain();
+    return createAllocator() && createLayouts() && createFrames() && createDefaultResources() &&
+           recreateSwapchain();
 }
 
 bool VulkanDevice::createAllocator() {
@@ -90,40 +91,15 @@ bool VulkanDevice::createAllocator() {
     return check(vmaCreateAllocator(&info, &m_allocator), "vmaCreateAllocator");
 }
 
-bool VulkanDevice::createLayouts() {
-    const VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                                               kConstantStages, nullptr};
-    VkDescriptorSetLayoutCreateInfo setInfo{};
-    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    setInfo.bindingCount = 1;
-    setInfo.pBindings = &binding;
-    if (!check(vkCreateDescriptorSetLayout(m_device.device, &setInfo, nullptr, &m_setLayout),
-               "vkCreateDescriptorSetLayout"))
-        return false;
-
-    const VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxBuffers};
-    VkDescriptorPoolCreateInfo poolInfo{};
-    poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    poolInfo.maxSets = kMaxBuffers;
-    poolInfo.poolSizeCount = 1;
-    poolInfo.pPoolSizes = &size;
-    if (!check(vkCreateDescriptorPool(m_device.device, &poolInfo, nullptr, &m_descriptorPool),
-               "vkCreateDescriptorPool"))
-        return false;
-
-    const VkPushConstantRange constants{kConstantStages, 0, kMaxConstantBytes};
-    VkPipelineLayoutCreateInfo layoutInfo{};
-    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    layoutInfo.setLayoutCount = 1;
-    layoutInfo.pSetLayouts = &m_setLayout;
-    layoutInfo.pushConstantRangeCount = 1;
-    layoutInfo.pPushConstantRanges = &constants;
-    return check(vkCreatePipelineLayout(m_device.device, &layoutInfo, nullptr, &m_pipelineLayout),
-                 "vkCreatePipelineLayout");
-}
-
 bool VulkanDevice::createFrames() {
+    VkCommandPoolCreateInfo uploadInfo{};
+    uploadInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    uploadInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    uploadInfo.queueFamilyIndex = m_graphicsFamily;
+    if (!check(vkCreateCommandPool(m_device.device, &uploadInfo, nullptr, &m_uploadPool),
+               "vkCreateCommandPool"))
+        return false;
+
     for (Frame& frame : m_frames) {
         VkCommandPoolCreateInfo poolInfo{};
         poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -167,11 +143,20 @@ VulkanDevice::~VulkanDevice() {
             vkDestroyShaderModule(m_device.device, shader.module, nullptr);
         for (auto& [id, buffer] : m_buffers)
             vmaDestroyBuffer(m_allocator, buffer.handle, buffer.allocation);
+        for (auto& [id, texture] : m_textures) {
+            vkDestroyImageView(m_device.device, texture.view, nullptr);
+            vmaDestroyImage(m_allocator, texture.image, texture.allocation);
+        }
+        for (auto& [id, sampler] : m_samplers)
+            vkDestroySampler(m_device.device, sampler, nullptr);
         vkDestroyPipelineLayout(m_device.device, m_pipelineLayout, nullptr);
-        vkDestroyDescriptorPool(m_device.device, m_descriptorPool, nullptr);
-        vkDestroyDescriptorSetLayout(m_device.device, m_setLayout, nullptr);
+        for (VkDescriptorSetLayout layout : m_setLayouts)
+            vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
+        vkDestroyCommandPool(m_device.device, m_uploadPool, nullptr);
         if (m_allocator) vmaDestroyAllocator(m_allocator);
         for (Frame& frame : m_frames) {
+            for (VkDescriptorPool pool : frame.descriptorPools)
+                vkDestroyDescriptorPool(m_device.device, pool, nullptr);
             vkDestroySemaphore(m_device.device, frame.imageAcquired, nullptr);
             vkDestroyFence(m_device.device, frame.fence, nullptr);
             vkDestroyCommandPool(m_device.device, frame.pool, nullptr);

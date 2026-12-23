@@ -30,6 +30,7 @@ CommandList* VulkanDevice::beginFrame() {
         return nullptr;
 
     m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    resetBindings();
     return this;
 }
 
@@ -98,13 +99,6 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
                       found->second);
 }
 
-void VulkanDevice::setBuffer(BufferHandle buffer) {
-    auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end()) return;
-    vkCmdBindDescriptorSets(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                            m_pipelineLayout, 0, 1, &found->second.set, 0, nullptr);
-}
-
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
@@ -114,6 +108,7 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
 
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
+    if (!flushBindings()) return;
     vkCmdDraw(m_frames[m_frameIndex].commands, vertexCount, instanceCount, firstVertex,
               firstInstance);
 }

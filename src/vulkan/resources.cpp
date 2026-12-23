@@ -6,8 +6,8 @@
 namespace stratus::vulkan {
 
 BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
-    if (desc.data.empty() || m_buffers.size() >= kMaxBuffers) {
-        std::fprintf(stderr, "[stratus] buffer is empty or the buffer limit was reached\n");
+    if (desc.data.empty()) {
+        std::fprintf(stderr, "[stratus] buffer is empty\n");
         return {};
     }
 
@@ -26,28 +26,12 @@ BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
                "vmaCreateBuffer"))
         return {};
 
-    VkDescriptorSetAllocateInfo setInfo{};
-    setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    setInfo.descriptorPool = m_descriptorPool;
-    setInfo.descriptorSetCount = 1;
-    setInfo.pSetLayouts = &m_setLayout;
     if (!check(vmaCopyMemoryToAllocation(m_allocator, desc.data.data(), buffer.allocation, 0,
                                          desc.data.size()),
-               "vmaCopyMemoryToAllocation") ||
-        !check(vkAllocateDescriptorSets(m_device.device, &setInfo, &buffer.set),
-               "vkAllocateDescriptorSets")) {
+               "vmaCopyMemoryToAllocation")) {
         vmaDestroyBuffer(m_allocator, buffer.handle, buffer.allocation);
         return {};
     }
-
-    const VkDescriptorBufferInfo range{buffer.handle, 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet write{};
-    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    write.dstSet = buffer.set;
-    write.descriptorCount = 1;
-    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    write.pBufferInfo = &range;
-    vkUpdateDescriptorSets(m_device.device, 1, &write, 0, nullptr);
 
     const uint32_t id = m_nextId++;
     m_buffers.emplace(id, buffer);
@@ -58,7 +42,6 @@ void VulkanDevice::destroy(BufferHandle buffer) {
     auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end()) return;
     vkDeviceWaitIdle(m_device.device);
-    vkFreeDescriptorSets(m_device.device, m_descriptorPool, 1, &found->second.set);
     vmaDestroyBuffer(m_allocator, found->second.handle, found->second.allocation);
     m_buffers.erase(found);
 }

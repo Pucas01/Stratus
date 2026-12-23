@@ -15,7 +15,14 @@
 namespace stratus::vulkan {
 
 inline constexpr uint32_t kFramesInFlight = 2;
-inline constexpr uint32_t kMaxBuffers = 64;
+inline constexpr uint32_t kSetsPerPool = 256;
+
+enum BindGroup : uint32_t {
+    kTextureGroup,
+    kSamplerGroup,
+    kBufferGroup,
+    kBindGroupCount,
+};
 inline constexpr VkShaderStageFlags kConstantStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
@@ -27,9 +34,13 @@ public:
     ~VulkanDevice() override;
 
     BufferHandle createBuffer(const BufferDesc& desc) override;
+    TextureHandle createTexture(const TextureDesc& desc) override;
+    SamplerHandle createSampler(const SamplerDesc& desc) override;
     ShaderHandle createShader(const ShaderDesc& desc) override;
     PipelineHandle createPipeline(const PipelineDesc& desc) override;
     void destroy(BufferHandle buffer) override;
+    void destroy(TextureHandle texture) override;
+    void destroy(SamplerHandle sampler) override;
     void destroy(ShaderHandle shader) override;
     void destroy(PipelineHandle pipeline) override;
 
@@ -42,7 +53,9 @@ public:
     void beginRenderPass(const Color& clear) override;
     void endRenderPass() override;
     void setPipeline(PipelineHandle pipeline) override;
-    void setBuffer(BufferHandle buffer) override;
+    void setTexture(uint32_t slot, TextureHandle texture) override;
+    void setSampler(uint32_t slot, SamplerHandle sampler) override;
+    void setBuffer(uint32_t slot, BufferHandle buffer) override;
     void setConstants(std::span<const std::byte> data) override;
     void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
               uint32_t firstInstance) override;
@@ -53,12 +66,19 @@ private:
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
+        std::vector<VkDescriptorPool> descriptorPools;
+        size_t activePool = 0;
     };
 
     struct Buffer {
         VkBuffer handle = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
-        VkDescriptorSet set = VK_NULL_HANDLE;
+    };
+
+    struct Texture {
+        VkImage image = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
     };
 
     struct Shader {
@@ -72,6 +92,12 @@ private:
     bool init(const DeviceDesc& desc);
     bool createFrames();
     bool createLayouts();
+    bool createDefaultResources();
+    bool uploadTexture(VkImage image, VkBuffer staging, const TextureDesc& desc);
+    void resetBindings();
+    bool flushBindings();
+    VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
+    void writeSet(uint32_t group, VkDescriptorSet set);
     bool createAllocator();
     bool recreateSwapchain();
     void destroySwapchainViews();
@@ -101,8 +127,17 @@ private:
 
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
     VmaAllocator m_allocator = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_setLayout = VK_NULL_HANDLE;
-    VkDescriptorPool m_descriptorPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSetLayout, kBindGroupCount> m_setLayouts{};
+    VkCommandPool m_uploadPool = VK_NULL_HANDLE;
+    std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
+    std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
+    std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
+    std::array<bool, kBindGroupCount> m_dirtyGroups{};
+    TextureHandle m_defaultTexture;
+    SamplerHandle m_defaultSampler;
+    BufferHandle m_defaultBuffer;
+    std::unordered_map<uint32_t, Texture> m_textures;
+    std::unordered_map<uint32_t, VkSampler> m_samplers;
     std::unordered_map<uint32_t, Buffer> m_buffers;
     std::unordered_map<uint32_t, Shader> m_shaders;
     std::unordered_map<uint32_t, VkPipeline> m_pipelines;

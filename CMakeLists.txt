@@ -36,10 +36,12 @@ add_library(stratus STATIC
     src/platform/platform_factory.cpp
     src/platform/impl/platform_${STRATUS_PLATFORM}.cpp
     src/vulkan/allocator.cpp
+    src/vulkan/bindings.cpp
     src/vulkan/commands.cpp
     src/vulkan/device.cpp
     src/vulkan/resources.cpp
-    src/vulkan/swapchain.cpp)
+    src/vulkan/swapchain.cpp
+    src/vulkan/textures.cpp)
 add_library(stratus::stratus ALIAS stratus)
 
 target_include_directories(stratus PUBLIC include PRIVATE src)
