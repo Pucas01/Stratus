@@ -1,4 +1,4 @@
-#include "example.h"
+#include "test_shader.h"
 
 #include <stratus/log.h>
 
@@ -267,10 +267,10 @@ void testFormats(Context& context) {
 
 stratus::PipelineHandle targetPipeline(Context& context, const char* fragmentFile,
                                        const char* entry, stratus::PipelineDesc desc) {
-    desc.vertex = example::loadShader(context.device, stratus::ShaderStage::Vertex,
+    desc.vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
                                       "test_targets.vert.spv", "vsMain");
     desc.fragment =
-        example::loadShader(context.device, stratus::ShaderStage::Fragment, fragmentFile, entry);
+        testing::loadShader(context.device, stratus::ShaderStage::Fragment, fragmentFile, entry);
     return context.device.createPipeline(desc);
 }
 
@@ -554,9 +554,9 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
         return false;
     }
     Context context{*device, name};
-    const auto vertex = example::loadShader(*device, stratus::ShaderStage::Vertex,
+    const auto vertex = testing::loadShader(*device, stratus::ShaderStage::Vertex,
                                             "test_sample.vert.spv", "vsMain");
-    const auto fragment = example::loadShader(*device, stratus::ShaderStage::Fragment,
+    const auto fragment = testing::loadShader(*device, stratus::ShaderStage::Fragment,
                                               "test_sample.frag.spv", "psMain");
     context.pipeline = device->createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
     context.target = device->createTexture({.width = kSize, .height = kSize, .renderTarget = true});
@@ -604,6 +604,8 @@ int main(int argc, char** argv) {
         const std::string argument = argv[i];
         if (argument == "--validation")
             validation = true;
+        else if (argument == "--slang")
+            testing::g_useSlang = true;
         else
             only = argument;
     }

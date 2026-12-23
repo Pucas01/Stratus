@@ -1,4 +1,4 @@
-#include "example.h"
+#include "test_shader.h"
 
 #include <stratus/log.h>
 
@@ -113,18 +113,18 @@ struct Scene {
 };
 
 stratus::PipelineHandle loadPipeline(stratus::Device& device, const std::string& name) {
-    const auto vertex = example::loadShader(device, stratus::ShaderStage::Vertex,
+    const auto vertex = testing::loadShader(device, stratus::ShaderStage::Vertex,
                                             "test_" + name + ".vert.spv", "vsMain");
-    const auto fragment = example::loadShader(device, stratus::ShaderStage::Fragment,
+    const auto fragment = testing::loadShader(device, stratus::ShaderStage::Fragment,
                                               "test_" + name + ".frag.spv", "psMain");
     return device.createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
 }
 
 stratus::PipelineHandle loadMeshPipeline(stratus::Device& device) {
     const auto vertex =
-        example::loadShader(device, stratus::ShaderStage::Vertex, "test_mesh.vert.spv", "vsMain");
+        testing::loadShader(device, stratus::ShaderStage::Vertex, "test_mesh.vert.spv", "vsMain");
     const auto fragment =
-        example::loadShader(device, stratus::ShaderStage::Fragment, "test_mesh.frag.spv", "psMain");
+        testing::loadShader(device, stratus::ShaderStage::Fragment, "test_mesh.frag.spv", "psMain");
     const std::array<stratus::VertexBufferLayout, 2> buffers{
         {{sizeof(MeshVertex)}, {sizeof(kMeshOffsets[0]), true}}};
     const std::array<stratus::VertexAttribute, 3> attributes{
@@ -137,8 +137,8 @@ stratus::PipelineHandle loadMeshPipeline(stratus::Device& device) {
 
 stratus::PipelineHandle loadStatePipeline(stratus::Device& device, stratus::PipelineDesc desc) {
     desc.vertex =
-        example::loadShader(device, stratus::ShaderStage::Vertex, "test_state.vert.spv", "vsMain");
-    desc.fragment = example::loadShader(device, stratus::ShaderStage::Fragment,
+        testing::loadShader(device, stratus::ShaderStage::Vertex, "test_state.vert.spv", "vsMain");
+    desc.fragment = testing::loadShader(device, stratus::ShaderStage::Fragment,
                                         "test_state.frag.spv", "psMain");
     const std::array<stratus::VertexBufferLayout, 1> buffers{{{sizeof(StateVertex)}}};
     const std::array<stratus::VertexAttribute, 2> attributes{
@@ -152,8 +152,8 @@ stratus::PipelineHandle loadStatePipeline(stratus::Device& device, stratus::Pipe
 
 stratus::PipelineHandle loadPointPipeline(stratus::Device& device) {
     const auto vertex =
-        example::loadShader(device, stratus::ShaderStage::Vertex, "test_point.vert.spv", "vsMain");
-    const auto fragment = example::loadShader(device, stratus::ShaderStage::Fragment,
+        testing::loadShader(device, stratus::ShaderStage::Vertex, "test_point.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(device, stratus::ShaderStage::Fragment,
                                               "test_point.frag.spv", "psMain");
     return device.createPipeline({.vertex = vertex,
                                   .fragment = fragment,
@@ -525,7 +525,7 @@ bool runStateScenes(stratus::Device& device, const char* backend, const Scene& s
 }
 
 struct Placement {
-    std::array<float, 4> offset;
+    std::array<float, 16> transform;
 };
 
 struct Palette {
@@ -540,8 +540,11 @@ bool runUniformScenes(stratus::Device& device, const char* backend, const Scene&
     const auto stored =
         device.createBuffer({std::as_bytes(std::span(&palette, 1)), stratus::BufferUsage::Uniform});
     palette.colors.back() = {0.0f, 1.0f, 0.0f, 1.0f};
-    const Placement left{{-0.5f, 0.0f, 0.0f, 0.0f}};
-    const Placement right{{0.5f, 0.0f, 0.0f, 0.0f}};
+    const auto translated = [](float x) {
+        return Placement{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1}};
+    };
+    const Placement left = translated(-0.5f);
+    const Placement right = translated(0.5f);
 
     Image image;
     bool passed = expect(
@@ -738,6 +741,8 @@ int main(int argc, char** argv) {
         const std::string argument = argv[i];
         if (argument == "--validation")
             validation = true;
+        else if (argument == "--slang")
+            testing::g_useSlang = true;
         else
             only = argument;
     }

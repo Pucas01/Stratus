@@ -4,6 +4,8 @@
 
 Needs CMake 3.24, Ninja, a C++20 compiler, the Vulkan headers and loader, and `dxc`. The OpenGL backend also needs EGL and `wayland-egl` on Linux, and downloads the Khronos GL headers on Windows; turn it off with `-DSTRATUS_OPENGL=OFF`. CMake downloads vk-bootstrap, Vulkan Memory Allocator and SPIRV-Cross. The triangle example also needs SDL3.
 
+Runtime shader compiling uses [Slang](https://github.com/shader-slang/slang).
+
 ```sh
 cmake -B build --preset dev
 cmake --build build

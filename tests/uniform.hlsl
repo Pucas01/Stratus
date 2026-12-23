@@ -1,5 +1,5 @@
 struct Placement {
-    float4 offset;
+    float4x4 transform;
 };
 
 struct Palette {
@@ -12,7 +12,7 @@ struct Palette {
 float4 vsMain(uint vertex : SV_VertexID) : SV_Position {
     static const float2 corners[6] = {float2(-1, -1), float2(1, -1), float2(1, 1),
                                       float2(-1, -1), float2(1, 1),  float2(-1, 1)};
-    return float4(corners[vertex] * 0.4 + placement.offset.xy, 0.0, 1.0);
+    return mul(placement.transform, float4(corners[vertex] * 0.4, 0.0, 1.0));
 }
 
 float4 psMain() : SV_Target0 {

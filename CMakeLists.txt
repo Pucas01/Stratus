@@ -9,7 +9,15 @@ option(STRATUS_BUILD_EXAMPLES "Build the Stratus examples" ${PROJECT_IS_TOP_LEVE
 
 option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
 
+if(ANDROID OR APPLE)
+    set(slang_default OFF)
+else()
+    set(slang_default ON)
+endif()
+option(STRATUS_SLANG "Compile shader source at runtime with Slang" ${slang_default})
+
 find_package(Vulkan REQUIRED)
+find_package(Threads REQUIRED)
 
 include(FetchContent)
 FetchContent_Declare(vk-bootstrap
@@ -54,6 +62,7 @@ endif()
 add_library(stratus STATIC
     src/device.cpp
     src/log.cpp
+    src/shader/compiler.cpp
     src/texture_format.cpp
     src/platform/platform_factory.cpp
     src/platform/impl/platform_${STRATUS_PLATFORM}.cpp
@@ -69,6 +78,12 @@ add_library(stratus::stratus ALIAS stratus)
 target_include_directories(stratus PUBLIC include PRIVATE src)
 target_link_libraries(stratus PRIVATE Vulkan::Vulkan vk-bootstrap::vk-bootstrap
     GPUOpen::VulkanMemoryAllocator)
+
+include(cmake/Slang.cmake)
+target_compile_definitions(stratus PRIVATE STRATUS_SLANG_VERSION="${STRATUS_SLANG_VERSION}")
+if(STRATUS_SLANG)
+    stratus_use_slang(stratus)
+endif()
 
 if(STRATUS_OPENGL)
     target_sources(stratus PRIVATE
@@ -139,6 +154,7 @@ if(STRATUS_BUILD_EXAMPLES)
 
     add_executable(render_test tests/render_test.cpp)
     target_link_libraries(render_test PRIVATE stratus_example)
+    target_compile_definitions(render_test PRIVATE STRATUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     if(STRATUS_OPENGL)
         target_compile_definitions(render_test PRIVATE STRATUS_HAS_OPENGL)
     endif()
@@ -159,6 +175,7 @@ if(STRATUS_BUILD_EXAMPLES)
     stratus_add_shader(render_test tests/uniform.hlsl ps_6_0 psMain test_uniform.frag.spv)
     add_executable(texture_test tests/texture_test.cpp)
     target_link_libraries(texture_test PRIVATE stratus_example)
+    target_compile_definitions(texture_test PRIVATE STRATUS_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     if(STRATUS_OPENGL)
         target_compile_definitions(texture_test PRIVATE STRATUS_HAS_OPENGL)
     endif()
@@ -168,6 +185,20 @@ if(STRATUS_BUILD_EXAMPLES)
     stratus_add_shader(texture_test tests/targets.hlsl vs_6_0 vsMain test_targets.vert.spv)
     stratus_add_shader(texture_test tests/targets.hlsl ps_6_0 psMain test_targets.frag.spv)
     stratus_add_shader(texture_test tests/targets.hlsl ps_6_0 psTwo test_two.frag.spv)
+
+    if(STRATUS_SLANG)
+        add_executable(compiler_test tests/compiler_test.cpp)
+        target_link_libraries(compiler_test PRIVATE stratus::stratus Threads::Threads)
+        add_test(NAME compiler COMMAND compiler_test)
+        if(WIN32)
+            foreach(test compiler_test render_test texture_test)
+                add_custom_command(TARGET ${test} POST_BUILD
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                            ${STRATUS_SLANG_RUNTIME} "$<TARGET_FILE_DIR:${test}>"
+                    VERBATIM)
+            endforeach()
+        endif()
+    endif()
 
     set(test_backends vulkan)
     if(STRATUS_OPENGL)
@@ -179,6 +210,10 @@ if(STRATUS_BUILD_EXAMPLES)
     foreach(backend ${test_backends})
         add_test(NAME render.${backend} COMMAND render_test ${backend})
         add_test(NAME texture.${backend} COMMAND texture_test ${backend})
+        if(STRATUS_SLANG)
+            add_test(NAME render_slang.${backend} COMMAND render_test ${backend} --slang)
+            add_test(NAME texture_slang.${backend} COMMAND texture_test ${backend} --slang)
+        endif()
     endforeach()
 
     set(miku_data "${PROJECT_SOURCE_DIR}/examples/miku/miku.bin")

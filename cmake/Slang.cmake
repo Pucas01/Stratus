@@ -1,0 +1,44 @@
+set(STRATUS_SLANG_VERSION 2026.24.2)
+set(STRATUS_SLANG_DIR "" CACHE PATH "Use an existing Slang release instead of downloading one")
+
+function(stratus_use_slang target)
+    set(slang_dir "${STRATUS_SLANG_DIR}")
+    if(NOT slang_dir)
+        if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM|arm")
+            set(slang_package windows-x86_64.zip)
+            set(slang_hash fb138ece3d9d67ecd34006a19cd08e60e089e3bbe2fab6949f6ae7f09bada757)
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+            set(slang_package linux-x86_64.tar.gz)
+            set(slang_hash 3f44ec49175057f46ec4391d632c0ee32088e44c84b621694f744684cf39bafc)
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+            set(slang_package linux-aarch64.tar.gz)
+            set(slang_hash baed51d976d78514d89d1715cc5a6420ac1b4374d909c3f4326558cd5dd3d830)
+        else()
+            message(FATAL_ERROR
+                "No prebuilt Slang for this platform. Set STRATUS_SLANG_DIR or -DSTRATUS_SLANG=OFF")
+        endif()
+        FetchContent_Declare(slang_release
+            URL "https://github.com/shader-slang/slang/releases/download/v${STRATUS_SLANG_VERSION}/slang-${STRATUS_SLANG_VERSION}-${slang_package}"
+            URL_HASH SHA256=${slang_hash}
+            DOWNLOAD_EXTRACT_TIMESTAMP ON)
+        FetchContent_MakeAvailable(slang_release)
+        set(slang_dir "${slang_release_SOURCE_DIR}")
+    endif()
+
+    add_library(stratus_slang SHARED IMPORTED GLOBAL)
+    set_target_properties(stratus_slang PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${slang_dir}/include")
+    if(WIN32)
+        set_target_properties(stratus_slang PROPERTIES
+            IMPORTED_IMPLIB "${slang_dir}/lib/slang-compiler.lib"
+            IMPORTED_LOCATION "${slang_dir}/bin/slang-compiler.dll")
+        file(GLOB STRATUS_SLANG_RUNTIME "${slang_dir}/bin/slang-compiler.dll"
+            "${slang_dir}/bin/slang-glslang*.dll")
+    else()
+        set_target_properties(stratus_slang PROPERTIES
+            IMPORTED_LOCATION "${slang_dir}/lib/libslang-compiler.so")
+    endif()
+    target_link_libraries(${target} PRIVATE stratus_slang)
+    target_compile_definitions(${target} PRIVATE STRATUS_HAS_SLANG)
+    set(STRATUS_SLANG_RUNTIME "${STRATUS_SLANG_RUNTIME}" PARENT_SCOPE)
+endfunction()
