@@ -1,0 +1,21 @@
+#pragma once
+
+namespace stratus::platform {
+
+struct GlContextDesc {
+    bool es = false;
+    bool debug = false;
+    bool vsync = true;
+};
+
+class IGlContext {
+public:
+    virtual ~IGlContext() = default;
+
+    virtual bool makeCurrent() = 0;
+    virtual void* procAddress(const char* name) const = 0;
+    virtual void resize(int width, int height) = 0;
+    virtual void swapBuffers() = 0;
+};
+
+} // namespace stratus::platform

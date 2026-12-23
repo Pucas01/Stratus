@@ -8,7 +8,8 @@ Stratus is a small cross-platform rendering hardware interface.
 
 - **Vulkan**
 - **Metal** (planned)
-- **OpenGL** (planned)
+- **OpenGL**
+- **OpenGL ES**
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to build it and run the examples.
 

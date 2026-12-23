@@ -7,6 +7,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(STRATUS_BUILD_EXAMPLES "Build the Stratus examples" ${PROJECT_IS_TOP_LEVEL})
 
+option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
+
 find_package(Vulkan REQUIRED)
 
 include(FetchContent)
@@ -21,6 +23,24 @@ FetchContent_Declare(VulkanMemoryAllocator
     SYSTEM)
 FetchContent_MakeAvailable(vk-bootstrap VulkanMemoryAllocator)
 
+if(STRATUS_OPENGL)
+    set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_MSL OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_UTIL OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(SPIRV-Cross
+        GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Cross
+        GIT_TAG vulkan-sdk-1.4.363.0
+        GIT_SHALLOW ON
+        SYSTEM)
+    FetchContent_MakeAvailable(SPIRV-Cross)
+endif()
+
 if(WIN32)
     set(STRATUS_PLATFORM windows)
 elseif(ANDROID)
@@ -33,6 +53,7 @@ endif()
 
 add_library(stratus STATIC
     src/device.cpp
+    src/log.cpp
     src/platform/platform_factory.cpp
     src/platform/impl/platform_${STRATUS_PLATFORM}.cpp
     src/vulkan/allocator.cpp
@@ -47,6 +68,41 @@ add_library(stratus::stratus ALIAS stratus)
 target_include_directories(stratus PUBLIC include PRIVATE src)
 target_link_libraries(stratus PRIVATE Vulkan::Vulkan vk-bootstrap::vk-bootstrap
     GPUOpen::VulkanMemoryAllocator)
+
+if(STRATUS_OPENGL)
+    target_sources(stratus PRIVATE
+        src/opengl/commands.cpp
+        src/opengl/device.cpp
+        src/opengl/functions.cpp
+        src/opengl/resources.cpp
+        src/opengl/translate.cpp)
+    target_compile_definitions(stratus PRIVATE STRATUS_HAS_OPENGL)
+    target_link_libraries(stratus PRIVATE spirv-cross-glsl)
+
+    if(STRATUS_PLATFORM STREQUAL windows)
+        include(cmake/KhronosHeaders.cmake)
+        target_sources(stratus PRIVATE src/platform/impl/wgl_context.cpp)
+        target_include_directories(stratus SYSTEM PRIVATE "${STRATUS_KHRONOS_DIR}")
+        target_link_libraries(stratus PRIVATE opengl32 gdi32)
+    else()
+        target_sources(stratus PRIVATE src/platform/impl/egl_context.cpp)
+        find_library(STRATUS_EGL_LIBRARY EGL REQUIRED)
+        target_link_libraries(stratus PRIVATE ${STRATUS_EGL_LIBRARY})
+    endif()
+
+    if(STRATUS_PLATFORM STREQUAL linux)
+        find_library(STRATUS_WAYLAND_EGL_LIBRARY wayland-egl REQUIRED)
+        target_link_libraries(stratus PRIVATE ${STRATUS_WAYLAND_EGL_LIBRARY})
+    endif()
+endif()
+
+if(STRATUS_PLATFORM STREQUAL android)
+    target_link_libraries(stratus PRIVATE log)
+endif()
+
+if(STRATUS_PLATFORM STREQUAL windows)
+    target_compile_definitions(stratus PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 
 if(NOT MSVC)
     set_source_files_properties(src/vulkan/allocator.cpp PROPERTIES COMPILE_OPTIONS "-w")

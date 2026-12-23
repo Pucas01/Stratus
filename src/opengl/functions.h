@@ -1,0 +1,80 @@
+#pragma once
+
+#if defined(__ANDROID__)
+#include <GLES3/gl32.h>
+#define STRATUS_GL_CALL GL_APIENTRY
+#else
+#include <GL/glcorearb.h>
+#define STRATUS_GL_CALL APIENTRY
+#endif
+
+#include "platform/gl_context.h"
+
+#define STRATUS_GL_FUNCTIONS(X)                                                                    \
+    X(PFNGLACTIVETEXTUREPROC, ActiveTexture)                                                       \
+    X(PFNGLATTACHSHADERPROC, AttachShader)                                                         \
+    X(PFNGLBINDBUFFERPROC, BindBuffer)                                                             \
+    X(PFNGLBINDBUFFERBASEPROC, BindBufferBase)                                                     \
+    X(PFNGLBINDFRAMEBUFFERPROC, BindFramebuffer)                                                   \
+    X(PFNGLBINDRENDERBUFFERPROC, BindRenderbuffer)                                                 \
+    X(PFNGLBINDSAMPLERPROC, BindSampler)                                                           \
+    X(PFNGLBINDTEXTUREPROC, BindTexture)                                                           \
+    X(PFNGLBINDVERTEXARRAYPROC, BindVertexArray)                                                   \
+    X(PFNGLBLITFRAMEBUFFERPROC, BlitFramebuffer)                                                   \
+    X(PFNGLBUFFERDATAPROC, BufferData)                                                             \
+    X(PFNGLBUFFERSUBDATAPROC, BufferSubData)                                                       \
+    X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus)                                     \
+    X(PFNGLCLEARBUFFERFVPROC, ClearBufferfv)                                                       \
+    X(PFNGLCOMPILESHADERPROC, CompileShader)                                                       \
+    X(PFNGLCREATEPROGRAMPROC, CreateProgram)                                                       \
+    X(PFNGLCREATESHADERPROC, CreateShader)                                                         \
+    X(PFNGLDEBUGMESSAGECALLBACKPROC, DebugMessageCallback)                                         \
+    X(PFNGLDELETEBUFFERSPROC, DeleteBuffers)                                                       \
+    X(PFNGLDELETEFRAMEBUFFERSPROC, DeleteFramebuffers)                                             \
+    X(PFNGLDELETEPROGRAMPROC, DeleteProgram)                                                       \
+    X(PFNGLDELETERENDERBUFFERSPROC, DeleteRenderbuffers)                                           \
+    X(PFNGLDELETESAMPLERSPROC, DeleteSamplers)                                                     \
+    X(PFNGLDELETESHADERPROC, DeleteShader)                                                         \
+    X(PFNGLDELETETEXTURESPROC, DeleteTextures)                                                     \
+    X(PFNGLDELETEVERTEXARRAYSPROC, DeleteVertexArrays)                                             \
+    X(PFNGLDISABLEPROC, Disable)                                                                   \
+    X(PFNGLDRAWARRAYSINSTANCEDPROC, DrawArraysInstanced)                                           \
+    X(PFNGLENABLEPROC, Enable)                                                                     \
+    X(PFNGLFINISHPROC, Finish)                                                                     \
+    X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer)                                   \
+    X(PFNGLGENBUFFERSPROC, GenBuffers)                                                             \
+    X(PFNGLGENFRAMEBUFFERSPROC, GenFramebuffers)                                                   \
+    X(PFNGLGENRENDERBUFFERSPROC, GenRenderbuffers)                                                 \
+    X(PFNGLGENSAMPLERSPROC, GenSamplers)                                                           \
+    X(PFNGLGENTEXTURESPROC, GenTextures)                                                           \
+    X(PFNGLGENVERTEXARRAYSPROC, GenVertexArrays)                                                   \
+    X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)                                               \
+    X(PFNGLGETPROGRAMIVPROC, GetProgramiv)                                                         \
+    X(PFNGLGETSHADERINFOLOGPROC, GetShaderInfoLog)                                                 \
+    X(PFNGLGETSHADERIVPROC, GetShaderiv)                                                           \
+    X(PFNGLGETSTRINGPROC, GetString)                                                               \
+    X(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation)                                             \
+    X(PFNGLLINKPROGRAMPROC, LinkProgram)                                                           \
+    X(PFNGLPIXELSTOREIPROC, PixelStorei)                                                           \
+    X(PFNGLRENDERBUFFERSTORAGEPROC, RenderbufferStorage)                                           \
+    X(PFNGLSAMPLERPARAMETERIPROC, SamplerParameteri)                                               \
+    X(PFNGLSHADERSOURCEPROC, ShaderSource)                                                         \
+    X(PFNGLTEXSTORAGE2DPROC, TexStorage2D)                                                         \
+    X(PFNGLTEXSTORAGE3DPROC, TexStorage3D)                                                         \
+    X(PFNGLTEXSUBIMAGE2DPROC, TexSubImage2D)                                                       \
+    X(PFNGLTEXSUBIMAGE3DPROC, TexSubImage3D)                                                       \
+    X(PFNGLUNIFORM1IPROC, Uniform1i)                                                               \
+    X(PFNGLUSEPROGRAMPROC, UseProgram)                                                             \
+    X(PFNGLVIEWPORTPROC, Viewport)
+
+namespace stratus::opengl {
+
+struct Functions {
+#define STRATUS_GL_MEMBER(type, name) type name = nullptr;
+    STRATUS_GL_FUNCTIONS(STRATUS_GL_MEMBER)
+#undef STRATUS_GL_MEMBER
+};
+
+bool loadFunctions(const platform::IGlContext& context, Functions& functions);
+
+} // namespace stratus::opengl

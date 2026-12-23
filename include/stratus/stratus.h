@@ -9,6 +9,8 @@ namespace stratus {
 
 enum class Backend {
     Vulkan,
+    OpenGL,
+    OpenGLES,
 };
 
 enum class ShaderStage {

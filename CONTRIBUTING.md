@@ -2,7 +2,7 @@
 
 ## Building
 
-Needs CMake 3.24, Ninja, a C++20 compiler, the Vulkan headers and loader, and `dxc`. CMake downloads vk-bootstrap and Vulkan Memory Allocator. The triangle example also needs SDL3.
+Needs CMake 3.24, Ninja, a C++20 compiler, the Vulkan headers and loader, and `dxc`. The OpenGL backend also needs EGL and `wayland-egl` on Linux, and downloads the Khronos GL headers on Windows; turn it off with `-DSTRATUS_OPENGL=OFF`. CMake downloads vk-bootstrap, Vulkan Memory Allocator and SPIRV-Cross. The triangle example also needs SDL3.
 
 ```sh
 cmake -B build --preset dev
@@ -13,7 +13,9 @@ cmake --build build
 
 The miku example plays an animated GIF in a shader. (mikudayo)
 
-Pass `--validation` to turn on the Vulkan validation layers, if they are installed.
+The examples use Vulkan. Pass `--gl` or `--gles` to use OpenGL 4.3 or OpenGL ES 3.2 instead.
+
+Pass `--validation` to turn on the Vulkan validation layers, if they are installed, or OpenGL debug output.
 
 
 ## Code style
@@ -21,6 +23,7 @@ Pass `--validation` to turn on the Vulkan validation layers, if they are install
 - C++ code goes in the `stratus` namespace, with a sub namespace per area such as `stratus::vulkan`.
 - Functions and variables are camelCase. Private members start with `m_`, file statics with `s_`.
 - Don't prefix function names.
+- Log through `stratus::logging`.
 - Keep comments to a minimum, if your code needs a comment its probably not very readable
 
 Layout is set by `.clang-format`. Run `cmake --build build --target format` before committing, or `format-check` to check without changing files.

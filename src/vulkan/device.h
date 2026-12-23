@@ -1,7 +1,7 @@
 #pragma once
 
 #include "platform/iplatform.h"
-#include "stratus/rhi.h"
+#include "stratus/stratus.h"
 
 #include <VkBootstrap.h>
 #include <vk_mem_alloc.h>

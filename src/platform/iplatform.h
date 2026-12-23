@@ -1,8 +1,11 @@
 #pragma once
 
-#include "stratus/rhi.h"
+#include "platform/gl_context.h"
+#include "stratus/stratus.h"
 
 #include <vulkan/vulkan.h>
+
+#include <memory>
 
 namespace stratus::platform {
 
@@ -15,6 +18,10 @@ public:
     virtual const char* vulkanSurfaceExtension(WindowSystem system) const = 0;
     virtual VkSurfaceKHR createVulkanSurface(VkInstance instance,
                                              const NativeWindow& window) const = 0;
+
+    virtual std::unique_ptr<IGlContext> createGlContext(const NativeWindow& window, uint32_t width,
+                                                        uint32_t height,
+                                                        const GlContextDesc& desc) const = 0;
 };
 
 } // namespace stratus::platform

@@ -1,0 +1,200 @@
+#define EGL_NO_X11
+
+#include "platform/impl/egl_context.h"
+#include "stratus/log.h"
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+
+#if !defined(__ANDROID__)
+#include <wayland-egl.h>
+#endif
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace stratus::platform::impl {
+namespace {
+
+constexpr EGLint kColorBits = 8;
+constexpr EGLint kDesktopMajor = 4;
+constexpr EGLint kDesktopMinor = 3;
+constexpr EGLint kEsMajor = 3;
+constexpr EGLint kEsMinor = 2;
+
+class EglContext final : public IGlContext {
+public:
+    EglContext() = default;
+    ~EglContext() override;
+
+    bool init(const NativeWindow& window, uint32_t width, uint32_t height,
+              const GlContextDesc& desc);
+
+    bool makeCurrent() override;
+    void* procAddress(const char* name) const override;
+    void resize(int width, int height) override;
+    void swapBuffers() override;
+
+private:
+    bool openDisplay(const NativeWindow& window);
+    bool chooseConfig(bool es, EGLConfig& config) const;
+    bool createSurface(const NativeWindow& window, EGLConfig config, uint32_t width,
+                       uint32_t height);
+
+    EGLDisplay m_display = EGL_NO_DISPLAY;
+    EGLSurface m_surface = EGL_NO_SURFACE;
+    EGLContext m_context = EGL_NO_CONTEXT;
+    EGLenum m_api = EGL_OPENGL_API;
+#if !defined(__ANDROID__)
+    wl_egl_window* m_waylandWindow = nullptr;
+#endif
+};
+
+bool fail(const char* what) {
+    logging::error("egl", "%s failed (EGL 0x%x)", what, static_cast<unsigned>(eglGetError()));
+    return false;
+}
+
+bool EglContext::openDisplay(const NativeWindow& window) {
+    switch (window.system) {
+#if defined(__ANDROID__)
+        case WindowSystem::Android: m_display = eglGetDisplay(EGL_DEFAULT_DISPLAY); break;
+#else
+        case WindowSystem::Wayland:
+            m_display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, window.display, nullptr);
+            break;
+        case WindowSystem::Xlib:
+            m_display = eglGetPlatformDisplay(EGL_PLATFORM_X11_KHR, window.display, nullptr);
+            break;
+#endif
+        default: break;
+    }
+    if (m_display == EGL_NO_DISPLAY) return fail("eglGetDisplay");
+    if (!eglInitialize(m_display, nullptr, nullptr)) return fail("eglInitialize");
+    return true;
+}
+
+bool EglContext::chooseConfig(bool es, EGLConfig& config) const {
+    const std::array<EGLint, 11> attributes{EGL_SURFACE_TYPE,
+                                            EGL_WINDOW_BIT,
+                                            EGL_RENDERABLE_TYPE,
+                                            es ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_BIT,
+                                            EGL_RED_SIZE,
+                                            kColorBits,
+                                            EGL_GREEN_SIZE,
+                                            kColorBits,
+                                            EGL_BLUE_SIZE,
+                                            kColorBits,
+                                            EGL_NONE};
+    EGLint count = 0;
+    if (!eglChooseConfig(m_display, attributes.data(), nullptr, 0, &count) || count == 0)
+        return fail("eglChooseConfig");
+    std::vector<EGLConfig> configs(static_cast<size_t>(count));
+    if (!eglChooseConfig(m_display, attributes.data(), configs.data(), count, &count))
+        return fail("eglChooseConfig");
+
+    config = configs.front();
+    for (EGLConfig candidate : configs) {
+        EGLint red = 0;
+        EGLint alpha = 0;
+        eglGetConfigAttrib(m_display, candidate, EGL_RED_SIZE, &red);
+        eglGetConfigAttrib(m_display, candidate, EGL_ALPHA_SIZE, &alpha);
+        if (red == kColorBits && alpha == 0) {
+            config = candidate;
+            break;
+        }
+    }
+    return true;
+}
+
+bool EglContext::createSurface(const NativeWindow& window, EGLConfig config,
+                               [[maybe_unused]] uint32_t width, [[maybe_unused]] uint32_t height) {
+#if defined(__ANDROID__)
+    m_surface = eglCreateWindowSurface(m_display, config,
+                                       static_cast<EGLNativeWindowType>(window.window), nullptr);
+#else
+    if (window.system == WindowSystem::Wayland) {
+        m_waylandWindow = wl_egl_window_create(static_cast<wl_surface*>(window.window),
+                                               static_cast<int>(width), static_cast<int>(height));
+        if (!m_waylandWindow) return fail("wl_egl_window_create");
+        m_surface = eglCreatePlatformWindowSurface(m_display, config, m_waylandWindow, nullptr);
+    } else {
+        unsigned long xid = reinterpret_cast<uintptr_t>(window.window);
+        m_surface = eglCreatePlatformWindowSurface(m_display, config, &xid, nullptr);
+    }
+#endif
+    return m_surface != EGL_NO_SURFACE || fail("eglCreateWindowSurface");
+}
+
+bool EglContext::init(const NativeWindow& window, uint32_t width, uint32_t height,
+                      const GlContextDesc& desc) {
+    if (!openDisplay(window)) return false;
+
+    m_api = desc.es ? EGL_OPENGL_ES_API : EGL_OPENGL_API;
+    if (!eglBindAPI(m_api)) return fail("eglBindAPI");
+
+    EGLConfig config = nullptr;
+    if (!chooseConfig(desc.es, config) || !createSurface(window, config, width, height))
+        return false;
+
+    std::vector<EGLint> attributes{EGL_CONTEXT_MAJOR_VERSION, desc.es ? kEsMajor : kDesktopMajor,
+                                   EGL_CONTEXT_MINOR_VERSION, desc.es ? kEsMinor : kDesktopMinor};
+    if (!desc.es) {
+        attributes.push_back(EGL_CONTEXT_OPENGL_PROFILE_MASK);
+        attributes.push_back(EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT);
+    }
+    if (desc.debug) {
+        attributes.push_back(EGL_CONTEXT_OPENGL_DEBUG);
+        attributes.push_back(EGL_TRUE);
+    }
+    attributes.push_back(EGL_NONE);
+
+    m_context = eglCreateContext(m_display, config, EGL_NO_CONTEXT, attributes.data());
+    if (m_context == EGL_NO_CONTEXT) return fail("eglCreateContext");
+    if (!makeCurrent()) return false;
+    eglSwapInterval(m_display, desc.vsync ? 1 : 0);
+    return true;
+}
+
+EglContext::~EglContext() {
+    if (m_display == EGL_NO_DISPLAY) return;
+    eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (m_context != EGL_NO_CONTEXT) eglDestroyContext(m_display, m_context);
+    if (m_surface != EGL_NO_SURFACE) eglDestroySurface(m_display, m_surface);
+#if !defined(__ANDROID__)
+    if (m_waylandWindow) wl_egl_window_destroy(m_waylandWindow);
+#endif
+    eglTerminate(m_display);
+}
+
+bool EglContext::makeCurrent() {
+    if (!eglBindAPI(m_api) || !eglMakeCurrent(m_display, m_surface, m_surface, m_context))
+        return fail("eglMakeCurrent");
+    return true;
+}
+
+void* EglContext::procAddress(const char* name) const {
+    return reinterpret_cast<void*>(eglGetProcAddress(name));
+}
+
+void EglContext::resize([[maybe_unused]] int width, [[maybe_unused]] int height) {
+#if !defined(__ANDROID__)
+    if (m_waylandWindow) wl_egl_window_resize(m_waylandWindow, width, height, 0, 0);
+#endif
+}
+
+void EglContext::swapBuffers() {
+    if (!eglSwapBuffers(m_display, m_surface)) fail("eglSwapBuffers");
+}
+
+} // namespace
+
+std::unique_ptr<IGlContext> createEglContext(const NativeWindow& window, uint32_t width,
+                                             uint32_t height, const GlContextDesc& desc) {
+    auto context = std::make_unique<EglContext>();
+    if (!context->init(window, width, height, desc)) return nullptr;
+    return context;
+}
+
+} // namespace stratus::platform::impl

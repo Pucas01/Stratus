@@ -1,8 +1,8 @@
 #include "example.h"
 
 #include <SDL3/SDL.h>
+#include <stratus/log.h>
 
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -18,6 +18,7 @@ constexpr float kMsPerSecond = 1000.0f;
 struct Options {
     int frameLimit = 0;
     bool validation = false;
+    stratus::Backend backend = stratus::Backend::Vulkan;
 };
 
 Options parse(int argc, char** argv) {
@@ -25,6 +26,10 @@ Options parse(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--validation") == 0)
             options.validation = true;
+        else if (std::strcmp(argv[i], "--gl") == 0)
+            options.backend = stratus::Backend::OpenGL;
+        else if (std::strcmp(argv[i], "--gles") == 0)
+            options.backend = stratus::Backend::OpenGLES;
         else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc)
             options.frameLimit = std::atoi(argv[++i]);
     }
@@ -59,7 +64,7 @@ stratus::ShaderHandle loadShader(stratus::Device& device, stratus::ShaderStage s
     size_t size = 0;
     void* data = SDL_LoadFile(path.c_str(), &size);
     if (!data) {
-        std::fprintf(stderr, "%s\n", SDL_GetError());
+        stratus::logging::error("example", "%s", SDL_GetError());
         return {};
     }
     const auto shader =
@@ -72,13 +77,12 @@ int loop(SDL_Window* window, const Description& description, const Options& opti
     int width = 0;
     int height = 0;
     SDL_GetWindowSizeInPixels(window, &width, &height);
-    auto device = stratus::createDevice({.backend = stratus::Backend::Vulkan,
+    auto device = stratus::createDevice({.backend = options.backend,
                                          .window = nativeWindow(window),
                                          .width = static_cast<uint32_t>(width),
                                          .height = static_cast<uint32_t>(height),
                                          .validation = options.validation});
     if (!device) return 1;
-    std::printf("adapter: %s\n", device->adapterName());
 
     const std::string name = description.shaderName;
     const auto vertex =
@@ -121,7 +125,7 @@ int loop(SDL_Window* window, const Description& description, const Options& opti
     }
 
     device->waitIdle();
-    std::printf("frames: %d\n", frames);
+    stratus::logging::info("example", "frames: %d", frames);
     return 0;
 }
 
@@ -129,13 +133,13 @@ int loop(SDL_Window* window, const Description& description, const Options& opti
 
 int run(const Description& description, int argc, char** argv) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
-        std::fprintf(stderr, "%s\n", SDL_GetError());
+        stratus::logging::error("example", "%s", SDL_GetError());
         return 1;
     }
     SDL_Window* window =
         SDL_CreateWindow(description.title, kWindowWidth, kWindowHeight, SDL_WINDOW_RESIZABLE);
     if (!window) {
-        std::fprintf(stderr, "%s\n", SDL_GetError());
+        stratus::logging::error("example", "%s", SDL_GetError());
         SDL_Quit();
         return 1;
     }

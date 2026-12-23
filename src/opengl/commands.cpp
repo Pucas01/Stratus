@@ -1,0 +1,122 @@
+#include "opengl/device.h"
+#include "stratus/log.h"
+
+namespace stratus::opengl {
+
+void OpenGLDevice::resize(uint32_t width, uint32_t height) {
+    m_width = width;
+    m_height = height;
+    m_backbufferDirty = true;
+}
+
+bool OpenGLDevice::resizeBackbuffer() {
+    const auto width = static_cast<GLsizei>(m_width);
+    const auto height = static_cast<GLsizei>(m_height);
+    m_context->resize(width, height);
+
+    m_gl.BindRenderbuffer(GL_RENDERBUFFER, m_colorBuffer);
+    m_gl.RenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, width, height);
+    m_gl.BindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    m_gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER,
+                                 m_colorBuffer);
+    if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        logging::error("gl", "backbuffer is incomplete");
+        return false;
+    }
+    m_backbufferDirty = false;
+    return true;
+}
+
+CommandList* OpenGLDevice::beginFrame() {
+    if (m_width == 0 || m_height == 0 || !m_context->makeCurrent()) return nullptr;
+    if (m_backbufferDirty && !resizeBackbuffer()) return nullptr;
+
+    m_pipeline = 0;
+    m_boundTextures.fill(0);
+    m_boundSamplers.fill(0);
+    m_boundBuffers.fill(0);
+    return this;
+}
+
+void OpenGLDevice::beginRenderPass(const Color& clear) {
+    const std::array<GLfloat, 4> color{clear.r, clear.g, clear.b, clear.a};
+    m_gl.BindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    m_gl.Viewport(0, 0, static_cast<GLsizei>(m_width), static_cast<GLsizei>(m_height));
+    m_gl.ClearBufferfv(GL_COLOR, 0, color.data());
+}
+
+void OpenGLDevice::endRenderPass() {}
+
+void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
+    if (m_pipelines.contains(pipeline.id)) m_pipeline = pipeline.id;
+}
+
+void OpenGLDevice::setTexture(uint32_t slot, TextureHandle texture) {
+    if (slot < kMaxTextureSlots) m_boundTextures[slot] = texture.id;
+}
+
+void OpenGLDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
+    if (slot < kMaxSamplerSlots) m_boundSamplers[slot] = sampler.id;
+}
+
+void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer) {
+    if (slot < kMaxBufferSlots) m_boundBuffers[slot] = buffer.id;
+}
+
+void OpenGLDevice::setConstants(std::span<const std::byte> data) {
+    if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
+        return;
+    m_gl.BindBuffer(GL_UNIFORM_BUFFER, m_constantBuffer);
+    m_gl.BufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(data.size()), data.data());
+}
+
+void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
+    for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit) {
+        const SamplerBinding& binding = pipeline.samplers[unit];
+        auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
+        if (texture == m_textures.end())
+            texture =
+                m_textures.find(binding.array ? m_defaultTextureArray.id : m_defaultTexture.id);
+        auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
+        if (sampler == m_samplers.end()) sampler = m_samplers.find(m_defaultSampler.id);
+
+        m_gl.ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
+        m_gl.BindTexture(texture->second.target, texture->second.name);
+        m_gl.BindSampler(static_cast<GLuint>(unit), sampler->second);
+    }
+}
+
+void OpenGLDevice::bindBuffers() {
+    m_gl.BindBufferBase(GL_UNIFORM_BUFFER, kConstantBinding, m_constantBuffer);
+    for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
+        auto buffer = m_buffers.find(m_boundBuffers[slot]);
+        if (buffer == m_buffers.end()) buffer = m_buffers.find(m_defaultBuffer.id);
+        m_gl.BindBufferBase(GL_SHADER_STORAGE_BUFFER, slot, buffer->second);
+    }
+}
+
+void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
+                        uint32_t firstInstance) {
+    const auto pipeline = m_pipelines.find(m_pipeline);
+    if (pipeline == m_pipelines.end()) return;
+
+    m_gl.UseProgram(pipeline->second.program);
+    bindSamplers(pipeline->second);
+    bindBuffers();
+    if (pipeline->second.baseInstance >= 0)
+        m_gl.Uniform1i(pipeline->second.baseInstance, static_cast<GLint>(firstInstance));
+    m_gl.DrawArraysInstanced(GL_TRIANGLES, static_cast<GLint>(firstVertex),
+                             static_cast<GLsizei>(vertexCount),
+                             static_cast<GLsizei>(instanceCount));
+}
+
+void OpenGLDevice::endFrame() {
+    const auto width = static_cast<GLint>(m_width);
+    const auto height = static_cast<GLint>(m_height);
+    m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_framebuffer);
+    m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    m_gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    m_context->swapBuffers();
+}
+
+} // namespace stratus::opengl

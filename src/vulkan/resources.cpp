@@ -1,13 +1,13 @@
 #include "device.h"
+#include "stratus/log.h"
 
-#include <cstdio>
 #include <cstring>
 
 namespace stratus::vulkan {
 
 BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
     if (desc.data.empty()) {
-        std::fprintf(stderr, "[stratus] buffer is empty\n");
+        logging::error("vk", "buffer is empty");
         return {};
     }
 
@@ -48,7 +48,7 @@ void VulkanDevice::destroy(BufferHandle buffer) {
 
 ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
     if (desc.code.empty() || desc.code.size() % sizeof(uint32_t) != 0) {
-        std::fprintf(stderr, "[stratus] shader code is not SPIR-V\n");
+        logging::error("vk", "shader code is not SPIR-V");
         return {};
     }
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
@@ -75,7 +75,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     if (vertex == m_shaders.end() || fragment == m_shaders.end() ||
         vertex->second.stage != ShaderStage::Vertex ||
         fragment->second.stage != ShaderStage::Fragment) {
-        std::fprintf(stderr, "[stratus] pipeline needs a vertex and a fragment shader\n");
+        logging::error("vk", "pipeline needs a vertex and a fragment shader");
         return {};
     }
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <stratus/rhi.h>
+#include <stratus/stratus.h>
 
 #include <functional>
 

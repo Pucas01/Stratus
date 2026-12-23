@@ -1,9 +1,12 @@
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 
 #include "platform/impl/platform_windows.h"
 #include "platform/impl/vulkan_surface.h"
+#include "stratus/log.h"
+
+#if defined(STRATUS_HAS_OPENGL)
+#include "platform/impl/wgl_context.h"
+#endif
 
 #include <vulkan/vulkan_win32.h>
 
@@ -25,6 +28,21 @@ VkSurfaceKHR PlatformWindows::createVulkanSurface(VkInstance instance,
     info.hinstance = static_cast<HINSTANCE>(window.display);
     info.hwnd = static_cast<HWND>(window.window);
     return createSurface<PFN_vkCreateWin32SurfaceKHR>(instance, "vkCreateWin32SurfaceKHR", info);
+}
+
+std::unique_ptr<IGlContext>
+PlatformWindows::createGlContext([[maybe_unused]] const NativeWindow& window, uint32_t, uint32_t,
+                                 [[maybe_unused]] const GlContextDesc& desc) const {
+#if defined(STRATUS_HAS_OPENGL)
+    if (window.system != WindowSystem::Win32) return nullptr;
+    if (desc.es) {
+        logging::error("platform", "OpenGL ES is not supported on Windows");
+        return nullptr;
+    }
+    return createWglContext(window, desc);
+#else
+    return nullptr;
+#endif
 }
 
 } // namespace stratus::platform::impl

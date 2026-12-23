@@ -2,10 +2,10 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <stratus/log.h>
 
 #include <array>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 #include <span>
 #include <string>
@@ -63,7 +63,7 @@ bool loadGif(stratus::Device& device, Gif& gif) {
         SDL_free(data);
     }
     if (pixels.empty()) {
-        std::printf("assets/miku.bin is missing or invalid, showing a blank window\n");
+        stratus::logging::warn("example", "assets/miku.bin is missing or invalid");
         pixels = {kOpaqueAlpha};
     }
 

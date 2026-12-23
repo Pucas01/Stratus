@@ -1,6 +1,5 @@
 #include "device.h"
-
-#include <cstdio>
+#include "stratus/log.h"
 
 namespace stratus::vulkan {
 
@@ -44,7 +43,7 @@ bool VulkanDevice::recreateSwapchain() {
             .set_old_swapchain(m_swapchain)
             .build();
     if (!swapchain) {
-        std::fprintf(stderr, "[stratus] swapchain: %s\n", swapchain.error().message().c_str());
+        logging::error("vk", "swapchain: %s", swapchain.error().message().c_str());
         return false;
     }
 

@@ -1,6 +1,5 @@
 #include "device.h"
-
-#include <cstdio>
+#include "stratus/log.h"
 
 namespace stratus::vulkan {
 namespace {
@@ -84,7 +83,7 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const size_t expected =
         static_cast<size_t>(desc.width) * desc.height * desc.layers * kBytesPerPixel;
     if (expected == 0 || desc.data.size() != expected || (!array && desc.layers != 1)) {
-        std::fprintf(stderr, "[stratus] texture size, layers and data do not match\n");
+        logging::error("vk", "texture size, layers and data do not match");
         return {};
     }
 

@@ -1,6 +1,10 @@
 #include "platform/impl/platform_linux.h"
 #include "platform/impl/vulkan_surface.h"
 
+#if defined(STRATUS_HAS_OPENGL)
+#include "platform/impl/egl_context.h"
+#endif
+
 struct wl_display;
 struct wl_surface;
 #include <vulkan/vulkan_wayland.h>
@@ -52,6 +56,17 @@ VkSurfaceKHR PlatformLinux::createVulkanSurface(VkInstance instance,
 #endif
         default: return VK_NULL_HANDLE;
     }
+}
+
+std::unique_ptr<IGlContext>
+PlatformLinux::createGlContext([[maybe_unused]] const NativeWindow& window,
+                               [[maybe_unused]] uint32_t width, [[maybe_unused]] uint32_t height,
+                               [[maybe_unused]] const GlContextDesc& desc) const {
+#if defined(STRATUS_HAS_OPENGL)
+    return createEglContext(window, width, height, desc);
+#else
+    return nullptr;
+#endif
 }
 
 } // namespace stratus::platform::impl

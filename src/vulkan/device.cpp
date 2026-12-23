@@ -1,13 +1,29 @@
 #include "device.h"
 #include "platform/platform_factory.h"
-
-#include <cstdio>
+#include "stratus/log.h"
 
 namespace stratus::vulkan {
 
+namespace {
+
+VKAPI_ATTR VkBool32 VKAPI_CALL logValidation(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                             VkDebugUtilsMessageTypeFlagsEXT,
+                                             const VkDebugUtilsMessengerCallbackDataEXT* data,
+                                             void*) {
+    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)
+        logging::error("vk", "%s", data->pMessage);
+    else if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+        logging::warn("vk", "%s", data->pMessage);
+    else
+        logging::info("vk", "%s", data->pMessage);
+    return VK_FALSE;
+}
+
+} // namespace
+
 bool check(VkResult result, const char* what) {
     if (result == VK_SUCCESS) return true;
-    std::fprintf(stderr, "[stratus] %s failed (VkResult %d)\n", what, static_cast<int>(result));
+    logging::error("vk", "%s failed (VkResult %d)", what, static_cast<int>(result));
     return false;
 }
 
@@ -21,8 +37,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_platform = platform::createPlatform();
     const char* platformExtension = m_platform->vulkanSurfaceExtension(desc.window.system);
     if (!platformExtension || !desc.window.window) {
-        std::fprintf(stderr, "[stratus] %s does not support this window system\n",
-                     m_platform->name());
+        logging::error("vk", "%s does not support this window system", m_platform->name());
         return false;
     }
     m_requestedExtent = {desc.width, desc.height};
@@ -33,11 +48,12 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         .require_api_version(1, 3, 0)
         .enable_extension(VK_KHR_SURFACE_EXTENSION_NAME)
         .enable_extension(platformExtension);
-    if (desc.validation) instanceBuilder.request_validation_layers().use_default_debug_messenger();
+    if (desc.validation)
+        instanceBuilder.request_validation_layers().set_debug_callback(logValidation);
 
     auto instance = instanceBuilder.build();
     if (!instance) {
-        std::fprintf(stderr, "[stratus] instance: %s\n", instance.error().message().c_str());
+        logging::error("vk", "instance: %s", instance.error().message().c_str());
         return false;
     }
     m_instance = instance.value();
@@ -56,14 +72,15 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
                         .set_required_features_13(features13)
                         .select();
     if (!physical) {
-        std::fprintf(stderr, "[stratus] adapter: %s\n", physical.error().message().c_str());
+        logging::error("vk", "adapter: %s", physical.error().message().c_str());
         return false;
     }
     m_adapterName = physical.value().name;
+    logging::info("vk", "using %s", m_adapterName.c_str());
 
     auto device = vkb::DeviceBuilder(physical.value()).build();
     if (!device) {
-        std::fprintf(stderr, "[stratus] device: %s\n", device.error().message().c_str());
+        logging::error("vk", "device: %s", device.error().message().c_str());
         return false;
     }
     m_device = device.value();
@@ -71,7 +88,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     auto graphicsQueue = m_device.get_queue(vkb::QueueType::graphics);
     auto presentQueue = m_device.get_queue(vkb::QueueType::present);
     if (!graphicsQueue || !presentQueue) {
-        std::fprintf(stderr, "[stratus] no graphics or present queue\n");
+        logging::error("vk", "no graphics or present queue");
         return false;
     }
     m_graphicsQueue = graphicsQueue.value();
