@@ -7,6 +7,49 @@
 namespace stratus::vulkan {
 namespace {
 
+constexpr std::array<VkBlendFactor, 10> kBlendFactors{
+    VK_BLEND_FACTOR_ZERO,      VK_BLEND_FACTOR_ONE,
+    VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+    VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+    VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA};
+
+constexpr std::array<VkBlendOp, 5> kBlendOps{VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT,
+                                             VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN,
+                                             VK_BLEND_OP_MAX};
+
+constexpr std::array<VkCompareOp, 8> kCompareOps{VK_COMPARE_OP_NEVER,
+                                                 VK_COMPARE_OP_LESS,
+                                                 VK_COMPARE_OP_EQUAL,
+                                                 VK_COMPARE_OP_LESS_OR_EQUAL,
+                                                 VK_COMPARE_OP_GREATER,
+                                                 VK_COMPARE_OP_NOT_EQUAL,
+                                                 VK_COMPARE_OP_GREATER_OR_EQUAL,
+                                                 VK_COMPARE_OP_ALWAYS};
+
+constexpr std::array<VkStencilOp, 6> kStencilOps{VK_STENCIL_OP_KEEP,
+                                                 VK_STENCIL_OP_ZERO,
+                                                 VK_STENCIL_OP_REPLACE,
+                                                 VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+                                                 VK_STENCIL_OP_DECREMENT_AND_CLAMP,
+                                                 VK_STENCIL_OP_INVERT};
+
+constexpr std::array<VkCullModeFlags, 3> kCullModes{VK_CULL_MODE_NONE, VK_CULL_MODE_FRONT_BIT,
+                                                    VK_CULL_MODE_BACK_BIT};
+
+VkColorComponentFlags colorComponents(uint8_t mask) {
+    VkColorComponentFlags components = 0;
+    if (mask & kColorRed) components |= VK_COLOR_COMPONENT_R_BIT;
+    if (mask & kColorGreen) components |= VK_COLOR_COMPONENT_G_BIT;
+    if (mask & kColorBlue) components |= VK_COLOR_COMPONENT_B_BIT;
+    if (mask & kColorAlpha) components |= VK_COLOR_COMPONENT_A_BIT;
+    return components;
+}
+
+template <typename Table, typename Value> auto lookup(const Table& table, Value value) {
+    return table[static_cast<size_t>(value)];
+}
+
 VkFormat vertexFormat(VertexFormat format) {
     switch (format) {
         case VertexFormat::Float: return VK_FORMAT_R32_SFLOAT;
@@ -135,6 +178,10 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     stages[1].module = fragment->second.module;
     stages[1].pName = fragment->second.entryPoint.c_str();
 
+    if (desc.colorFormat == TextureFormat::DepthStencil) {
+        logging::error("vk", "depth is not a color format");
+        return {};
+    }
     if (!validVertexLayout(desc)) {
         logging::error("vk", "pipeline vertex layout is invalid");
         return {};
@@ -170,7 +217,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
-    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.cullMode = lookup(kCullModes, desc.cull);
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     raster.lineWidth = 1.0f;
 
@@ -179,16 +226,39 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
     VkPipelineColorBlendAttachmentState blendAttachment{};
-    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                     VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    blendAttachment.blendEnable = desc.blend.enabled;
+    blendAttachment.srcColorBlendFactor = lookup(kBlendFactors, desc.blend.srcColor);
+    blendAttachment.dstColorBlendFactor = lookup(kBlendFactors, desc.blend.dstColor);
+    blendAttachment.colorBlendOp = lookup(kBlendOps, desc.blend.colorOp);
+    blendAttachment.srcAlphaBlendFactor = lookup(kBlendFactors, desc.blend.srcAlpha);
+    blendAttachment.dstAlphaBlendFactor = lookup(kBlendFactors, desc.blend.dstAlpha);
+    blendAttachment.alphaBlendOp = lookup(kBlendOps, desc.blend.alphaOp);
+    blendAttachment.colorWriteMask = colorComponents(desc.colorWriteMask);
+
+    VkStencilOpState stencil{};
+    stencil.failOp = lookup(kStencilOps, desc.stencil.fail);
+    stencil.passOp = lookup(kStencilOps, desc.stencil.pass);
+    stencil.depthFailOp = lookup(kStencilOps, desc.stencil.depthFail);
+    stencil.compareOp = lookup(kCompareOps, desc.stencil.compare);
+    stencil.compareMask = desc.stencil.readMask;
+    stencil.writeMask = desc.stencil.writeMask;
+
+    VkPipelineDepthStencilStateCreateInfo depthStencil{};
+    depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    depthStencil.depthTestEnable = desc.depth.test;
+    depthStencil.depthWriteEnable = desc.depth.write;
+    depthStencil.depthCompareOp = lookup(kCompareOps, desc.depth.compare);
+    depthStencil.stencilTestEnable = desc.stencil.enabled;
+    depthStencil.front = stencil;
+    depthStencil.back = stencil;
 
     VkPipelineColorBlendStateCreateInfo blend{};
     blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     blend.attachmentCount = 1;
     blend.pAttachments = &blendAttachment;
 
-    const std::array<VkDynamicState, 2> dynamicStates{VK_DYNAMIC_STATE_VIEWPORT,
-                                                      VK_DYNAMIC_STATE_SCISSOR};
+    const std::array<VkDynamicState, 3> dynamicStates{
+        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
     VkPipelineDynamicStateCreateInfo dynamic{};
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dynamic.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
@@ -200,6 +270,10 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     const VkFormat colorFormat =
         desc.colorFormat ? VK_FORMAT_R8G8B8A8_UNORM : m_swapchain.image_format;
     rendering.pColorAttachmentFormats = &colorFormat;
+    if (desc.depthStencil) {
+        rendering.depthAttachmentFormat = m_depthFormat;
+        rendering.stencilAttachmentFormat = m_depthFormat;
+    }
 
     VkGraphicsPipelineCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
@@ -212,6 +286,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     info.pRasterizationState = &raster;
     info.pMultisampleState = &multisample;
     info.pColorBlendState = &blend;
+    info.pDepthStencilState = &depthStencil;
     info.pDynamicState = &dynamic;
     info.layout = m_pipelineLayout;
 
@@ -222,7 +297,8 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
         return {};
 
     const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, Pipeline{pipeline, desc.colorFormat.has_value(), vertexSlots(desc)});
+    m_pipelines.emplace(
+        id, Pipeline{pipeline, desc.colorFormat.has_value(), vertexSlots(desc), desc.depthStencil});
     return {id};
 }
 

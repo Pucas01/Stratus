@@ -49,6 +49,7 @@ public:
     void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
     void setConstants(std::span<const std::byte> data) override;
+    void setStencilReference(uint8_t reference) override;
     void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                      int32_t vertexOffset, uint32_t firstInstance) override;
     void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
@@ -61,6 +62,7 @@ private:
         GLuint framebuffer = 0;
         uint32_t width = 0;
         uint32_t height = 0;
+        bool depth = false;
     };
 
     struct Buffer {
@@ -88,6 +90,12 @@ private:
         bool drawsToTexture = false;
         std::vector<VertexBufferLayout> vertexBuffers;
         std::vector<VertexAttribute> attributes;
+        bool depthStencil = false;
+        BlendState blend;
+        DepthState depth;
+        StencilState stencil;
+        CullMode cull = CullMode::None;
+        uint8_t colorWriteMask = kColorAll;
     };
 
     OpenGLDevice() = default;
@@ -98,6 +106,10 @@ private:
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, const void* data, bool transient);
     void bindSamplers(const Pipeline& pipeline);
     void bindBuffers();
+    bool readDepth(const Texture& texture, std::span<std::byte> pixels);
+    bool createDepthReadProgram();
+    void applyState(const Pipeline& pipeline);
+    void attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height);
     const Pipeline* prepareDraw(uint32_t firstInstance);
     bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
 
@@ -112,6 +124,11 @@ private:
     uint32_t m_height = 0;
     bool m_backbufferDirty = true;
     bool m_recording = false;
+    bool m_passHasDepth = false;
+    uint8_t m_stencilReference = 0;
+    uint32_t m_depthTarget = 0;
+    GLuint m_depthReadProgram = 0;
+    SamplerHandle m_nearestSampler;
     uint32_t m_frameIndex = 0;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<VertexBinding, kMaxVertexBuffers> m_vertexBindings{};

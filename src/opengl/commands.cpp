@@ -38,6 +38,7 @@ CommandList* OpenGLDevice::beginFrame() {
 
     m_recording = true;
     m_target = 0;
+    m_depthTarget = 0;
     m_pipeline = 0;
     m_boundTextures.fill(0);
     m_boundSamplers.fill(0);
@@ -72,6 +73,13 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
 
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     m_gl.Viewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
+    attachDepthStencil(desc.depthStencil, width, height);
+    m_stencilReference = 0;
+    m_gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    m_gl.DepthMask(GL_TRUE);
+    m_gl.StencilMask(0xFF);
+    if (m_passHasDepth && desc.clearDepthStencil)
+        m_gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, desc.clearDepth, desc.clearStencil);
     if (desc.clear) {
         const Color& clear = desc.clearColor;
         const std::array<GLfloat, 4> color{clear.r, clear.g, clear.b, clear.a};
@@ -82,13 +90,15 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
 void OpenGLDevice::endRenderPass() {
     m_inPass = false;
     m_target = 0;
+    m_depthTarget = 0;
 }
 
 void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
     const auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
-    if (found->second.drawsToTexture != (m_target != 0)) {
-        logging::error("gl", "pipeline color format does not match the render pass");
+    if (found->second.drawsToTexture != (m_target != 0) ||
+        found->second.depthStencil != m_passHasDepth) {
+        logging::error("gl", "pipeline attachments do not match the render pass");
         m_pipeline = 0;
         return;
     }
@@ -126,11 +136,13 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
     for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit) {
         const SamplerBinding& binding = pipeline.samplers[unit];
         auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
-        if (texture == m_textures.end() || texture->first == m_target)
+        if (texture == m_textures.end() || texture->first == m_target ||
+            texture->first == m_depthTarget)
             texture =
                 m_textures.find(binding.array ? m_defaultTextureArray.id : m_defaultTexture.id);
         auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
         if (sampler == m_samplers.end()) sampler = m_samplers.find(m_defaultSampler.id);
+        if (texture->second.depth) sampler = m_samplers.find(m_nearestSampler.id);
 
         m_gl.ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
         m_gl.BindTexture(texture->second.target, texture->second.name);
@@ -208,6 +220,7 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
     const Pipeline& pipeline = found->second;
 
     m_gl.UseProgram(pipeline.program);
+    applyState(pipeline);
     bindSamplers(pipeline);
     bindBuffers();
     if (!bindVertexBuffers(pipeline, firstInstance)) return nullptr;

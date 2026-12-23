@@ -79,6 +79,7 @@ OpenGLDevice::~OpenGLDevice() {
     }
     for (auto& [id, sampler] : m_samplers)
         m_gl.DeleteSamplers(1, &sampler);
+    m_gl.DeleteProgram(m_depthReadProgram);
     m_gl.DeleteBuffers(1, &m_constantBuffer);
     m_gl.DeleteVertexArrays(1, &m_vertexArray);
     m_gl.DeleteRenderbuffers(1, &m_colorBuffer);

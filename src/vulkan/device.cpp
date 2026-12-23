@@ -106,8 +106,19 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     }
     m_graphicsFamily = m_device.get_queue_index(vkb::QueueType::graphics).value();
 
+    chooseDepthFormat();
+
     return createAllocator() && createLayouts() && createFrames() && createDefaultResources() &&
            (m_headless || recreateSwapchain());
+}
+
+void VulkanDevice::chooseDepthFormat() {
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(m_device.physical_device.physical_device,
+                                        VK_FORMAT_D24_UNORM_S8_UINT, &properties);
+    const bool supported =
+        properties.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    m_depthFormat = supported ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT_S8_UINT;
 }
 
 bool VulkanDevice::createAllocator() {
@@ -172,6 +183,7 @@ VulkanDevice::~VulkanDevice() {
         for (auto& [id, buffer] : m_buffers)
             vmaDestroyBuffer(m_allocator, buffer.handle, buffer.allocation);
         for (auto& [id, texture] : m_textures) {
+            vkDestroyImageView(m_device.device, texture.attachmentView, nullptr);
             vkDestroyImageView(m_device.device, texture.view, nullptr);
             vmaDestroyImage(m_allocator, texture.image, texture.allocation);
         }

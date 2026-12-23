@@ -20,8 +20,10 @@ bool OpenGLDevice::createDefaultResources() {
     m_defaultTextureArray = createTexture(
         {.type = TextureType::Texture2DArray, .width = 1, .height = 1, .data = white});
     m_defaultSampler = createSampler({});
+    m_nearestSampler = createSampler({.filter = Filter::Nearest});
     m_defaultBuffer = createBuffer({kDefaultBytes});
-    return m_defaultTexture && m_defaultTextureArray && m_defaultSampler && m_defaultBuffer;
+    return m_defaultTexture && m_defaultTextureArray && m_defaultSampler && m_nearestSampler &&
+           m_defaultBuffer;
 }
 
 BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const void* data,
@@ -65,6 +67,21 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const bool array = desc.type == TextureType::Texture2DArray;
     const size_t expected =
         static_cast<size_t>(desc.width) * desc.height * desc.layers * kBytesPerPixel;
+    const bool depth = desc.format == TextureFormat::DepthStencil;
+    if (depth && (!desc.renderTarget || !desc.data.empty() || array || desc.layers != 1)) {
+        logging::error("gl", "a depth texture is a 2D render target without data");
+        return {};
+    }
+    if (depth) {
+        Texture texture{0, GL_TEXTURE_2D, 0, desc.width, desc.height, true};
+        m_gl.GenTextures(1, &texture.name);
+        m_gl.BindTexture(texture.target, texture.name);
+        m_gl.TexStorage2D(texture.target, 1, GL_DEPTH24_STENCIL8, static_cast<GLsizei>(desc.width),
+                          static_cast<GLsizei>(desc.height));
+        const uint32_t id = m_nextId++;
+        m_textures.emplace(id, texture);
+        return {id};
+    }
     const bool empty = desc.renderTarget && desc.data.empty();
     if (expected == 0 || (!empty && desc.data.size() != expected) || (!array && desc.layers != 1) ||
         (desc.renderTarget && array)) {
@@ -111,7 +128,8 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
 
 bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
     const auto found = m_textures.find(texture.id);
-    if (m_recording || found == m_textures.end() || !found->second.framebuffer) {
+    if (m_recording || found == m_textures.end() ||
+        (!found->second.framebuffer && !found->second.depth)) {
         logging::error("gl", "only render targets can be read, outside a frame");
         return false;
     }
@@ -120,6 +138,7 @@ bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
         logging::error("gl", "readback buffer size does not match the texture");
         return false;
     }
+    if (source.depth) return readDepth(source, pixels);
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, source.framebuffer);
     m_gl.ReadPixels(0, 0, static_cast<GLsizei>(source.width), static_cast<GLsizei>(source.height),
                     GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
@@ -188,6 +207,10 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
         return {};
     }
 
+    if (desc.colorFormat == TextureFormat::DepthStencil) {
+        logging::error("gl", "depth is not a color format");
+        return {};
+    }
     if (!validVertexLayout(desc)) {
         logging::error("gl", "pipeline vertex layout is invalid");
         return {};
@@ -198,7 +221,13 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
                       vertex->second.samplers,
                       desc.colorFormat.has_value(),
                       {desc.vertexBuffers.begin(), desc.vertexBuffers.end()},
-                      {desc.attributes.begin(), desc.attributes.end()}};
+                      {desc.attributes.begin(), desc.attributes.end()},
+                      desc.depthStencil,
+                      desc.blend,
+                      desc.depth,
+                      desc.stencil,
+                      desc.cull,
+                      desc.colorWriteMask};
     for (const SamplerBinding& binding : fragment->second.samplers) {
         const auto same = [&binding](const SamplerBinding& other) {
             return other.name == binding.name;

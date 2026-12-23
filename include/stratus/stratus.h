@@ -41,6 +41,7 @@ enum class TextureType {
 
 enum class TextureFormat {
     RGBA8,
+    DepthStencil,
 };
 
 enum class Filter {
@@ -71,6 +72,59 @@ enum class VertexFormat {
     Float4,
     UByte4Norm,
 };
+
+enum class BlendFactor {
+    Zero,
+    One,
+    SrcColor,
+    InvSrcColor,
+    SrcAlpha,
+    InvSrcAlpha,
+    DstColor,
+    InvDstColor,
+    DstAlpha,
+    InvDstAlpha,
+};
+
+enum class BlendOp {
+    Add,
+    Subtract,
+    ReverseSubtract,
+    Min,
+    Max,
+};
+
+enum class CompareOp {
+    Never,
+    Less,
+    Equal,
+    LessEqual,
+    Greater,
+    NotEqual,
+    GreaterEqual,
+    Always,
+};
+
+enum class StencilOp {
+    Keep,
+    Zero,
+    Replace,
+    IncrementClamp,
+    DecrementClamp,
+    Invert,
+};
+
+enum class CullMode {
+    None,
+    Front,
+    Back,
+};
+
+inline constexpr uint8_t kColorRed = 1;
+inline constexpr uint8_t kColorGreen = 2;
+inline constexpr uint8_t kColorBlue = 4;
+inline constexpr uint8_t kColorAlpha = 8;
+inline constexpr uint8_t kColorAll = kColorRed | kColorGreen | kColorBlue | kColorAlpha;
 
 inline constexpr uint32_t kMaxVertexBuffers = 4;
 inline constexpr uint32_t kMaxVertexAttributes = 16;
@@ -165,18 +219,54 @@ struct VertexAttribute {
     uint32_t offset = 0;
 };
 
+struct BlendState {
+    bool enabled = false;
+    BlendFactor srcColor = BlendFactor::SrcAlpha;
+    BlendFactor dstColor = BlendFactor::InvSrcAlpha;
+    BlendOp colorOp = BlendOp::Add;
+    BlendFactor srcAlpha = BlendFactor::One;
+    BlendFactor dstAlpha = BlendFactor::InvSrcAlpha;
+    BlendOp alphaOp = BlendOp::Add;
+};
+
+struct DepthState {
+    bool test = false;
+    bool write = false;
+    CompareOp compare = CompareOp::LessEqual;
+};
+
+struct StencilState {
+    bool enabled = false;
+    CompareOp compare = CompareOp::Always;
+    StencilOp fail = StencilOp::Keep;
+    StencilOp depthFail = StencilOp::Keep;
+    StencilOp pass = StencilOp::Keep;
+    uint8_t readMask = 0xFF;
+    uint8_t writeMask = 0xFF;
+};
+
 struct PipelineDesc {
     ShaderHandle vertex;
     ShaderHandle fragment;
     std::optional<TextureFormat> colorFormat;
     std::span<const VertexBufferLayout> vertexBuffers;
     std::span<const VertexAttribute> attributes;
+    bool depthStencil = false;
+    BlendState blend;
+    DepthState depth;
+    StencilState stencil;
+    CullMode cull = CullMode::None;
+    uint8_t colorWriteMask = kColorAll;
 };
 
 struct RenderPassDesc {
     TextureHandle target;
     bool clear = true;
     Color clearColor;
+    TextureHandle depthStencil;
+    bool clearDepthStencil = true;
+    float clearDepth = 1.0f;
+    uint8_t clearStencil = 0;
 };
 
 class CommandList {
@@ -193,6 +283,7 @@ public:
     virtual void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
     virtual void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset = 0) = 0;
     virtual void setConstants(std::span<const std::byte> data) = 0;
+    virtual void setStencilReference(uint8_t reference) = 0;
     virtual void draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
                       uint32_t firstInstance = 0) = 0;
     virtual void drawIndexed(uint32_t indexCount, uint32_t instanceCount = 1,

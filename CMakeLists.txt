@@ -72,9 +72,11 @@ target_link_libraries(stratus PRIVATE Vulkan::Vulkan vk-bootstrap::vk-bootstrap
 if(STRATUS_OPENGL)
     target_sources(stratus PRIVATE
         src/opengl/commands.cpp
+        src/opengl/depth_read.cpp
         src/opengl/device.cpp
         src/opengl/functions.cpp
         src/opengl/resources.cpp
+        src/opengl/state.cpp
         src/opengl/translate.cpp)
     target_compile_definitions(stratus PRIVATE STRATUS_HAS_OPENGL)
     target_link_libraries(stratus PRIVATE spirv-cross-glsl)
@@ -148,6 +150,8 @@ if(STRATUS_BUILD_EXAMPLES)
     stratus_add_shader(render_test tests/blit.hlsl ps_6_0 psMain test_blit.frag.spv)
     stratus_add_shader(render_test tests/mesh.hlsl vs_6_0 vsMain test_mesh.vert.spv)
     stratus_add_shader(render_test tests/mesh.hlsl ps_6_0 psMain test_mesh.frag.spv)
+    stratus_add_shader(render_test tests/state.hlsl vs_6_0 vsMain test_state.vert.spv)
+    stratus_add_shader(render_test tests/state.hlsl ps_6_0 psMain test_state.frag.spv)
     set(test_backends vulkan)
     if(STRATUS_OPENGL)
         list(APPEND test_backends opengl)

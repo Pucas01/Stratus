@@ -35,6 +35,37 @@ void transitionTarget(VkCommandBuffer commands, VkImage image, VkImageLayout fro
     vkCmdPipelineBarrier2(commands, &dependency);
 }
 
+void transitionDepth(VkCommandBuffer commands, VkImage image, VkImageLayout from,
+                     VkImageLayout to) {
+    constexpr VkPipelineStageFlags2 kDepthStages =
+        VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkPipelineStageFlags2 kShaderStages =
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    const bool toAttachment = to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
+    VkImageMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    barrier.srcStageMask = toAttachment ? kShaderStages | kDepthStages : kDepthStages;
+    barrier.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    barrier.dstStageMask = toAttachment ? kDepthStages : kShaderStages;
+    barrier.dstAccessMask = toAttachment ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                                         : VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    barrier.oldLayout = from;
+    barrier.newLayout = to;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.image = image;
+    barrier.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0,
+                                1};
+
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(commands, &dependency);
+}
+
 } // namespace
 
 CommandList* VulkanDevice::beginFrame() {
@@ -59,6 +90,7 @@ CommandList* VulkanDevice::beginFrame() {
     m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_recording = true;
     m_target = 0;
+    m_depthTarget = 0;
     m_pipeline = 0;
     m_pipelineMatchesPass = false;
     m_vertexSlots = 0;
@@ -114,7 +146,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
     m_target = 0;
 
     const auto found = m_textures.find(desc.target.id);
-    if (found != m_textures.end() && found->second.renderTarget) {
+    if (found != m_textures.end() && found->second.renderTarget && !found->second.depth) {
         m_target = desc.target.id;
         view = found->second.view;
         extent = found->second.extent;
@@ -148,7 +180,23 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &color;
+
+    VkRenderingAttachmentInfo depth{};
+    depth.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    depth.imageView = bindDepthStencil(desc.depthStencil, extent);
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    depth.loadOp =
+        desc.clearDepthStencil ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.clearValue.depthStencil = {desc.clearDepth, desc.clearStencil};
+    m_passHasDepth = depth.imageView != VK_NULL_HANDLE;
+    if (m_passHasDepth) {
+        rendering.pDepthAttachment = &depth;
+        rendering.pStencilAttachment = &depth;
+    }
+
     vkCmdBeginRendering(commands, &rendering);
+    vkCmdSetStencilReference(commands, VK_STENCIL_FACE_FRONT_AND_BACK, 0);
     m_inPass = true;
 
     const float width = static_cast<float>(extent.width);
@@ -169,17 +217,47 @@ void VulkanDevice::endRenderPass() {
     if (found != m_textures.end())
         transitionTarget(commands, found->second.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    const auto depth = m_textures.find(m_depthTarget);
+    if (depth != m_textures.end())
+        transitionDepth(commands, depth->second.image,
+                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     m_target = 0;
+    m_depthTarget = 0;
     m_dirtyGroups[kTextureGroup] = true;
+}
+
+VkImageView VulkanDevice::bindDepthStencil(TextureHandle texture, VkExtent2D extent) {
+    if (!texture) return VK_NULL_HANDLE;
+    const auto found = m_textures.find(texture.id);
+    if (found == m_textures.end() || !found->second.depth ||
+        found->second.extent.width != extent.width ||
+        found->second.extent.height != extent.height) {
+        logging::error("vk", "depth texture is missing or does not match the target size");
+        return VK_NULL_HANDLE;
+    }
+
+    transitionDepth(m_frames[m_frameIndex].commands, found->second.image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    m_depthTarget = texture.id;
+    return found->second.attachmentView;
+}
+
+void VulkanDevice::setStencilReference(uint8_t reference) {
+    if (!m_inPass) return;
+    vkCmdSetStencilReference(m_frames[m_frameIndex].commands, VK_STENCIL_FACE_FRONT_AND_BACK,
+                             reference);
 }
 
 void VulkanDevice::setPipeline(PipelineHandle pipeline) {
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
     m_pipeline = pipeline.id;
-    m_pipelineMatchesPass = found->second.drawsToTexture == (m_target != 0);
+    m_pipelineMatchesPass = found->second.drawsToTexture == (m_target != 0) &&
+                            found->second.depthStencil == m_passHasDepth;
     if (!m_pipelineMatchesPass) {
-        logging::error("vk", "pipeline color format does not match the render pass");
+        logging::error("vk", "pipeline attachments do not match the render pass");
         return;
     }
     vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_GRAPHICS,

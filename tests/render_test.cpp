@@ -17,6 +17,7 @@ namespace {
 constexpr uint32_t kSize = 256;
 constexpr uint32_t kBytesPerPixel = 4;
 constexpr int kTolerance = 2;
+constexpr float kDepthTolerance = 0.001f;
 constexpr size_t kAllowedMismatches = kSize * kSize / 1000;
 
 using Image = std::vector<std::byte>;
@@ -76,11 +77,26 @@ constexpr int32_t kVertexOffset = 1;
 constexpr int kStreamFrames = 5;
 constexpr size_t kLargeIndexCount = 3 * 1024 * 1024;
 
+struct StateVertex {
+    std::array<float, 3> position;
+    std::array<float, 4> color;
+};
+
+constexpr std::array<float, 4> kRedHalf{1.0f, 0.0f, 0.0f, 0.5f};
+constexpr std::array<float, 4> kSolidRed{1.0f, 0.0f, 0.0f, 1.0f};
+constexpr std::array<float, 4> kSolidGreen{0.0f, 1.0f, 0.0f, 1.0f};
+
 struct Scene {
     stratus::PipelineHandle triangle;
     stratus::PipelineHandle layers;
     stratus::PipelineHandle blit;
     stratus::PipelineHandle mesh;
+    stratus::PipelineHandle blend;
+    stratus::PipelineHandle depth;
+    stratus::PipelineHandle stencilWrite;
+    stratus::PipelineHandle stencilTest;
+    stratus::PipelineHandle cull;
+    stratus::TextureHandle depthBuffer;
     stratus::BufferHandle meshVertices;
     stratus::BufferHandle meshOffsets;
     stratus::BufferHandle meshIndices;
@@ -114,11 +130,46 @@ stratus::PipelineHandle loadMeshPipeline(stratus::Device& device) {
         {vertex, fragment, stratus::TextureFormat::RGBA8, buffers, attributes});
 }
 
+stratus::PipelineHandle loadStatePipeline(stratus::Device& device, stratus::PipelineDesc desc) {
+    desc.vertex =
+        example::loadShader(device, stratus::ShaderStage::Vertex, "test_state.vert.spv", "vsMain");
+    desc.fragment = example::loadShader(device, stratus::ShaderStage::Fragment,
+                                        "test_state.frag.spv", "psMain");
+    const std::array<stratus::VertexBufferLayout, 1> buffers{{{sizeof(StateVertex)}}};
+    const std::array<stratus::VertexAttribute, 2> attributes{
+        {{0, 0, stratus::VertexFormat::Float3, offsetof(StateVertex, position)},
+         {1, 0, stratus::VertexFormat::Float4, offsetof(StateVertex, color)}}};
+    desc.colorFormat = stratus::TextureFormat::RGBA8;
+    desc.vertexBuffers = buffers;
+    desc.attributes = attributes;
+    return device.createPipeline(desc);
+}
+
+void createStatePipelines(stratus::Device& device, Scene& scene) {
+    scene.blend = loadStatePipeline(device, {.blend = {.enabled = true}});
+    scene.depth = loadStatePipeline(
+        device, {.depthStencil = true,
+                 .depth = {.test = true, .write = true, .compare = stratus::CompareOp::Less}});
+    scene.stencilWrite = loadStatePipeline(
+        device, {.depthStencil = true,
+                 .stencil = {.enabled = true, .pass = stratus::StencilOp::Replace},
+                 .colorWriteMask = 0});
+    scene.stencilTest = loadStatePipeline(
+        device,
+        {.depthStencil = true, .stencil = {.enabled = true, .compare = stratus::CompareOp::Equal}});
+    scene.cull = loadStatePipeline(device, {.cull = stratus::CullMode::Back});
+    scene.depthBuffer = device.createTexture({.format = stratus::TextureFormat::DepthStencil,
+                                              .width = kSize,
+                                              .height = kSize,
+                                              .renderTarget = true});
+}
+
 bool createScene(stratus::Device& device, Scene& scene) {
     scene.triangle = loadPipeline(device, "triangle");
     scene.layers = loadPipeline(device, "miku");
     scene.blit = loadPipeline(device, "blit");
     scene.mesh = loadMeshPipeline(device);
+    createStatePipelines(device, scene);
     scene.meshVertices = device.createBuffer(
         {std::as_bytes(std::span(kMeshVertices)), stratus::BufferUsage::Vertex});
     scene.meshOffsets =
@@ -136,7 +187,8 @@ bool createScene(stratus::Device& device, Scene& scene) {
     scene.second = device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
     return scene.triangle && scene.layers && scene.blit && scene.vertices && scene.layerTexture &&
            scene.nearest && scene.first && scene.second && scene.mesh && scene.meshVertices &&
-           scene.meshOffsets && scene.meshIndices;
+           scene.meshOffsets && scene.meshIndices && scene.blend && scene.depth &&
+           scene.stencilWrite && scene.stencilTest && scene.cull && scene.depthBuffer;
 }
 
 void drawTriangle(stratus::CommandList& commands, const Scene& scene) {
@@ -212,6 +264,146 @@ void drawStreamed(stratus::CommandList& commands, const Scene& scene) {
     commands.setPipeline(scene.triangle);
     commands.setBuffer(0, storage.buffer, storage.offset);
     commands.draw(3);
+}
+
+void drawRect(stratus::CommandList& commands, float left, float bottom, float right, float top,
+              float depth, const std::array<float, 4>& color) {
+    const std::array<StateVertex, 6> vertices{{{{left, bottom, depth}, color},
+                                               {{right, bottom, depth}, color},
+                                               {{right, top, depth}, color},
+                                               {{left, bottom, depth}, color},
+                                               {{right, top, depth}, color},
+                                               {{left, top, depth}, color}}};
+    const auto slice =
+        commands.writeTransient(std::as_bytes(std::span(vertices)), stratus::BufferUsage::Vertex);
+    commands.setVertexBuffer(0, slice.buffer, slice.offset);
+    commands.draw(vertices.size());
+}
+
+void drawWindings(stratus::CommandList& commands) {
+    const std::array<StateVertex, 6> vertices{{{{-0.9f, -0.5f, 0.0f}, kSolidGreen},
+                                               {{-0.1f, -0.5f, 0.0f}, kSolidGreen},
+                                               {{-0.5f, 0.5f, 0.0f}, kSolidGreen},
+                                               {{0.1f, -0.5f, 0.0f}, kSolidRed},
+                                               {{0.5f, 0.5f, 0.0f}, kSolidRed},
+                                               {{0.9f, -0.5f, 0.0f}, kSolidRed}}};
+    const auto slice =
+        commands.writeTransient(std::as_bytes(std::span(vertices)), stratus::BufferUsage::Vertex);
+    commands.setVertexBuffer(0, slice.buffer, slice.offset);
+    commands.draw(vertices.size());
+}
+
+bool runStateScenes(stratus::Device& device, const char* backend, const Scene& scene,
+                    std::vector<Image>& images) {
+    bool passed = true;
+    Image image;
+    const stratus::RenderPassDesc withDepth{
+        .target = scene.first, .clearColor = {0, 0, 1, 1}, .depthStencil = scene.depthBuffer};
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass(
+                                 {.target = scene.first, .clearColor = {0, 0, 1, 1}});
+                             commands.setPipeline(scene.blend);
+                             drawRect(commands, -0.5f, -0.5f, 0.5f, 0.5f, 0.0f, kRedHalf);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "blend scene did not render");
+    const Pixel mixed = pixelAt(image, kSize / 2, kSize / 2);
+    passed &= expect(std::abs(mixed[0] - 128) <= kTolerance && mixed[1] == 0 &&
+                         std::abs(mixed[2] - 127) <= kTolerance,
+                     backend, "blending is wrong");
+    images.push_back(image);
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass(withDepth);
+                             commands.setPipeline(scene.depth);
+                             drawRect(commands, -0.8f, -0.8f, 0.2f, 0.2f, 0.2f, kSolidGreen);
+                             commands.endRenderPass();
+                             commands.beginRenderPass({.target = scene.first,
+                                                       .clear = false,
+                                                       .depthStencil = scene.depthBuffer,
+                                                       .clearDepthStencil = false});
+                             commands.setPipeline(scene.depth);
+                             drawRect(commands, -0.2f, -0.2f, 0.8f, 0.8f, 0.8f, kSolidRed);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "depth scene did not render");
+    passed &=
+        expect(pixelAt(image, kSize / 2, kSize / 2) == kGreen, backend, "depth test is wrong");
+    passed &= expect(pixelAt(image, kSize * 3 / 4, kSize / 4) == kRed, backend,
+                     "depth test rejected too much");
+    images.push_back(image);
+
+    std::vector<float> depths(static_cast<size_t>(kSize) * kSize);
+    passed &=
+        expect(device.readTexture(scene.depthBuffer, std::as_writable_bytes(std::span(depths))),
+               backend, "depth could not be read");
+    const auto depthIs = [&depths](uint32_t x, uint32_t y, float wanted) {
+        return std::abs(depths[static_cast<size_t>(y) * kSize + x] - wanted) < kDepthTolerance;
+    };
+    passed &= expect(depthIs(kSize / 4, kSize * 3 / 4, 0.2f) &&
+                         depthIs(kSize * 3 / 4, kSize / 4, 0.8f) && depthIs(0, 0, 1.0f),
+                     backend, "depth values are wrong");
+
+    passed &= expect(render(
+                         device, scene.second,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass({.target = scene.second});
+                             commands.setPipeline(scene.blit);
+                             commands.setTexture(0, scene.depthBuffer);
+                             commands.setSampler(0, scene.nearest);
+                             commands.draw(3);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "depth sampling did not render");
+    passed &=
+        expect(std::abs(pixelAt(image, kSize / 4, kSize * 3 / 4)[0] - 51) <= kTolerance &&
+                   std::abs(pixelAt(image, kSize * 3 / 4, kSize / 4)[0] - 204) <= kTolerance &&
+                   pixelAt(image, 0, 0)[0] == 255,
+               backend, "sampled depth is wrong");
+    images.push_back(image);
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass(withDepth);
+                             commands.setPipeline(scene.stencilWrite);
+                             commands.setStencilReference(1);
+                             drawRect(commands, -0.5f, -0.5f, 0.5f, 0.5f, 0.0f, kSolidRed);
+                             commands.setPipeline(scene.stencilTest);
+                             drawRect(commands, -1.0f, -1.0f, 1.0f, 1.0f, 0.0f, kSolidGreen);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "stencil scene did not render");
+    passed &= expect(pixelAt(image, kSize / 2, kSize / 2) == kGreen &&
+                         pixelAt(image, kSize / 8, kSize / 8) == kBlue,
+                     backend, "stencil test or color mask is wrong");
+    images.push_back(image);
+
+    passed &= expect(render(
+                         device, scene.first,
+                         [&](stratus::CommandList& commands) {
+                             commands.beginRenderPass(
+                                 {.target = scene.first, .clearColor = {0, 0, 1, 1}});
+                             commands.setPipeline(scene.cull);
+                             drawWindings(commands);
+                             commands.endRenderPass();
+                         },
+                         image),
+                     backend, "cull scene did not render");
+    passed &= expect(pixelAt(image, kSize / 4, kSize / 2) == kGreen &&
+                         pixelAt(image, kSize * 3 / 4, kSize / 2) == kBlue,
+                     backend, "back face culling is wrong");
+    images.push_back(image);
+    return passed;
 }
 
 bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>& images) {
@@ -337,6 +529,8 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
                          "streamed storage buffer offset was ignored");
     }
     images.push_back(image);
+
+    passed &= runStateScenes(device, backend, scene, images);
 
     device.waitIdle();
     return passed;

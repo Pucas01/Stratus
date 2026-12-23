@@ -1,0 +1,85 @@
+#include "opengl/device.h"
+#include "stratus/log.h"
+
+namespace stratus::opengl {
+namespace {
+
+constexpr std::array<GLenum, 10> kBlendFactors{GL_ZERO,      GL_ONE,
+                                               GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
+                                               GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                                               GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
+                                               GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
+
+constexpr std::array<GLenum, 5> kBlendOps{GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT,
+                                          GL_MIN, GL_MAX};
+
+constexpr std::array<GLenum, 8> kCompareOps{GL_NEVER,   GL_LESS,     GL_EQUAL,  GL_LEQUAL,
+                                            GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
+
+constexpr std::array<GLenum, 6> kStencilOps{GL_KEEP, GL_ZERO, GL_REPLACE,
+                                            GL_INCR, GL_DECR, GL_INVERT};
+
+template <typename Table, typename Value> GLenum lookup(const Table& table, Value value) {
+    return table[static_cast<size_t>(value)];
+}
+
+GLboolean writes(uint8_t mask, uint8_t channel) {
+    return mask & channel ? GL_TRUE : GL_FALSE;
+}
+
+} // namespace
+
+void OpenGLDevice::applyState(const Pipeline& pipeline) {
+    const auto toggle = [this](GLenum capability, bool enabled) {
+        if (enabled)
+            m_gl.Enable(capability);
+        else
+            m_gl.Disable(capability);
+    };
+
+    const BlendState& blend = pipeline.blend;
+    toggle(GL_BLEND, blend.enabled);
+    m_gl.BlendFuncSeparate(
+        lookup(kBlendFactors, blend.srcColor), lookup(kBlendFactors, blend.dstColor),
+        lookup(kBlendFactors, blend.srcAlpha), lookup(kBlendFactors, blend.dstAlpha));
+    m_gl.BlendEquationSeparate(lookup(kBlendOps, blend.colorOp), lookup(kBlendOps, blend.alphaOp));
+
+    toggle(GL_DEPTH_TEST, pipeline.depth.test);
+    m_gl.DepthFunc(lookup(kCompareOps, pipeline.depth.compare));
+    m_gl.DepthMask(pipeline.depth.write ? GL_TRUE : GL_FALSE);
+
+    const StencilState& stencil = pipeline.stencil;
+    toggle(GL_STENCIL_TEST, stencil.enabled);
+    m_gl.StencilFunc(lookup(kCompareOps, stencil.compare), m_stencilReference, stencil.readMask);
+    m_gl.StencilOp(lookup(kStencilOps, stencil.fail), lookup(kStencilOps, stencil.depthFail),
+                   lookup(kStencilOps, stencil.pass));
+    m_gl.StencilMask(stencil.writeMask);
+
+    toggle(GL_CULL_FACE, pipeline.cull != CullMode::None);
+    m_gl.CullFace(pipeline.cull == CullMode::Front ? GL_FRONT : GL_BACK);
+    m_gl.FrontFace(GL_CW);
+
+    const uint8_t mask = pipeline.colorWriteMask;
+    m_gl.ColorMask(writes(mask, kColorRed), writes(mask, kColorGreen), writes(mask, kColorBlue),
+                   writes(mask, kColorAlpha));
+}
+
+void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height) {
+    GLuint name = 0;
+    const auto found = m_textures.find(texture.id);
+    if (found != m_textures.end() && found->second.depth && found->second.width == width &&
+        found->second.height == height)
+        name = found->second.name;
+    else if (texture)
+        logging::error("gl", "depth texture is missing or does not match the target size");
+
+    m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, name, 0);
+    m_passHasDepth = name != 0;
+    m_depthTarget = name ? texture.id : 0;
+}
+
+void OpenGLDevice::setStencilReference(uint8_t reference) {
+    m_stencilReference = reference;
+}
+
+} // namespace stratus::opengl
