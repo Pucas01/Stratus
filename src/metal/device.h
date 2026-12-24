@@ -129,6 +129,8 @@ private:
         MTL::CullMode cull = MTL::CullModeNone;
         MTL::TriangleFillMode fill = MTL::TriangleFillModeFill;
         MTL::DepthClipMode depthClip = MTL::DepthClipModeClip;
+        float depthBias = 0.0f;
+        float slopeBias = 0.0f;
     };
 
     struct Readback {

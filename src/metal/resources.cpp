@@ -293,6 +293,8 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
     pipeline.fill =
         desc.fill == FillMode::Wireframe ? MTL::TriangleFillModeLines : MTL::TriangleFillModeFill;
     pipeline.depthClip = desc.depthClip ? MTL::DepthClipModeClip : MTL::DepthClipModeClamp;
+    pipeline.depthBias = desc.depth.bias;
+    pipeline.slopeBias = desc.depth.slopeBias;
 
     const std::lock_guard lock(m_mutex);
     const uint32_t id = m_nextId++;

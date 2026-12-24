@@ -622,6 +622,41 @@ void testMultisample(Context& context) {
     context.device.destroy(corners);
 }
 
+void testDepthBias(Context& context) {
+    const auto depth = context.device.createTexture({.format = stratus::TextureFormat::Depth32F,
+                                                     .width = kSize,
+                                                     .height = kSize,
+                                                     .renderTarget = true});
+    const auto build = [&](float bias) {
+        return targetPipeline(context, "test_targets.frag.spv", "psMain",
+                              {.colorFormat = stratus::TextureFormat::RGBA8,
+                               .depthStencil = true,
+                               .depth = {.test = true,
+                                         .write = true,
+                                         .compare = stratus::CompareOp::Less,
+                                         .bias = bias},
+                               .depthFormat = stratus::TextureFormat::Depth32F});
+    };
+    const auto flat = build(0.0f);
+    const auto nearer = build(-16.0f);
+    const auto run = [&](stratus::PipelineHandle second) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return Pixel{};
+        commands->beginRenderPass({.target = context.target, .depthStencil = depth});
+        fill(*commands, flat, {{0.0f, 1.0f, 0.0f, 1.0f}, 0.5f});
+        fill(*commands, second, {{1.0f, 0.0f, 0.0f, 1.0f}, 0.5f});
+        commands->endRenderPass();
+        context.device.endFrame();
+        return pixelAt(readTarget(context), kHalf, kHalf);
+    };
+
+    context.expect(matches(run(nearer), kRed), "depth bias did not move the surface forward");
+    context.expect(matches(run(flat), kGreen), "depth bias stayed on for the next pipeline");
+    context.device.destroy(flat);
+    context.device.destroy(nearer);
+    context.device.destroy(depth);
+}
+
 void testFloatDepth(Context& context) {
     const auto depth = context.device.createTexture({.format = stratus::TextureFormat::Depth32F,
                                                      .width = kSize,
@@ -1193,6 +1228,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testMultipleTargets(context);
     testMultisample(context);
     testFloatDepth(context);
+    testDepthBias(context);
     testSwizzle(context);
     testBlit(context);
     testReadback(context);

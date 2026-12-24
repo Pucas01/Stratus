@@ -93,6 +93,7 @@
     X(PFNGLLINKPROGRAMPROC, LinkProgram)                                                           \
     X(PFNGLMEMORYBARRIERPROC, MemoryBarrier)                                                       \
     X(PFNGLMAPBUFFERRANGEPROC, MapBufferRange)                                                     \
+    X(PFNGLPOLYGONOFFSETPROC, PolygonOffset)                                                       \
     X(PFNGLPIXELSTOREIPROC, PixelStorei)                                                           \
     X(PFNGLREADPIXELSPROC, ReadPixels)                                                             \
     X(PFNGLRENDERBUFFERSTORAGEPROC, RenderbufferStorage)                                           \

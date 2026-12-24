@@ -431,6 +431,10 @@ struct DepthState {
     bool test = false;
     bool write = false;
     CompareOp compare = CompareOp::LessEqual;
+    /// Added to the depth of every fragment, in steps of the smallest depth difference.
+    float bias = 0.0f;
+    /// Added bias that grows with how steeply the surface is angled.
+    float slopeBias = 0.0f;
 };
 
 /// @brief Stencil test, applied to both faces.

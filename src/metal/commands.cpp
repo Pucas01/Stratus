@@ -238,6 +238,7 @@ void MetalDevice::setPipeline(PipelineHandle pipeline) {
     m_encoder->setCullMode(state.cull);
     m_encoder->setTriangleFillMode(state.fill);
     m_encoder->setDepthClipMode(state.depthClip);
+    m_encoder->setDepthBias(state.depthBias, state.slopeBias, 0.0f);
 }
 
 void MetalDevice::setConstants(std::span<const std::byte> data) {

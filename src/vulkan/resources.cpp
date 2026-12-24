@@ -270,6 +270,9 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     raster.cullMode = lookup(kCullModes, desc.cull);
     raster.depthClampEnable = !desc.depthClip && m_hasDepthClamp ? VK_TRUE : VK_FALSE;
     raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.depthBiasEnable = desc.depth.bias != 0.0f || desc.depth.slopeBias != 0.0f;
+    raster.depthBiasConstantFactor = desc.depth.bias;
+    raster.depthBiasSlopeFactor = desc.depth.slopeBias;
     raster.lineWidth = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo multisample{};

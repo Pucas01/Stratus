@@ -65,6 +65,13 @@ void OpenGLDevice::applyState(const Pipeline& pipeline) {
     m_gl.DepthFunc(lookup(kCompareOps, pipeline.depth.compare));
     m_gl.DepthMask(pipeline.depth.write ? GL_TRUE : GL_FALSE);
 
+    const bool biased = pipeline.depth.bias != 0.0f || pipeline.depth.slopeBias != 0.0f;
+    toggle(GL_POLYGON_OFFSET_FILL, biased);
+#if defined(GL_POLYGON_OFFSET_LINE)
+    if (!m_es) toggle(GL_POLYGON_OFFSET_LINE, biased);
+#endif
+    m_gl.PolygonOffset(pipeline.depth.slopeBias, pipeline.depth.bias);
+
     const StencilState& stencil = pipeline.stencil;
     toggle(GL_STENCIL_TEST, stencil.enabled);
     m_gl.StencilFunc(lookup(kCompareOps, stencil.compare), m_stencilReference, stencil.readMask);
