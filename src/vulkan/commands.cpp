@@ -76,6 +76,7 @@ CommandList* VulkanDevice::beginFrame() {
             logging::error("vk", "a frame is already being recorded");
             return nullptr;
         }
+        if (m_lost) return nullptr;
         if (!m_headless) {
             if (m_requestedExtent.width == 0 || m_requestedExtent.height == 0) return nullptr;
             if (m_swapchainDirty && (!recreateSwapchain() || m_swapchainDirty)) return nullptr;
@@ -83,7 +84,9 @@ CommandList* VulkanDevice::beginFrame() {
     }
 
     Frame& frame = m_frames[m_frameIndex];
-    vkWaitForFences(m_device.device, 1, &frame.fence, VK_TRUE, UINT64_MAX);
+    if (!check(watch(vkWaitForFences(m_device.device, 1, &frame.fence, VK_TRUE, UINT64_MAX)),
+               "vkWaitForFences"))
+        return nullptr;
     if (!m_headless && !acquireImage(frame)) return nullptr;
 
     const std::lock_guard lock(m_mutex);
@@ -126,7 +129,7 @@ bool VulkanDevice::acquireImage(const Frame& frame) {
         if (!m_compositorRotates) m_swapchainDirty = true;
         return true;
     }
-    return check(acquired, "vkAcquireNextImageKHR");
+    return check(watch(acquired), "vkAcquireNextImageKHR");
 }
 
 void VulkanDevice::transitionImage(VkImageLayout layout) {
@@ -463,7 +466,7 @@ void VulkanDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
                      vertexOffset, firstInstance);
 }
 
-void VulkanDevice::presentImage() {
+bool VulkanDevice::presentImage() {
     VkPresentInfoKHR present{};
     present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     present.waitSemaphoreCount = 1;
@@ -472,22 +475,26 @@ void VulkanDevice::presentImage() {
     present.pSwapchains = &m_swapchain.swapchain;
     present.pImageIndices = &m_imageIndex;
 
-    VkResult presented = vkQueuePresentKHR(m_presentQueue, &present);
+    const VkResult presented = watch(vkQueuePresentKHR(m_presentQueue, &present));
     if (presented == VK_ERROR_OUT_OF_DATE_KHR)
         m_swapchainDirty = true;
     else if (presented == VK_SUBOPTIMAL_KHR)
         m_swapchainDirty = !m_compositorRotates || m_swapchainDirty;
     else
-        check(presented, "vkQueuePresentKHR");
+        return check(presented, "vkQueuePresentKHR");
+    return true;
 }
 
-void VulkanDevice::endFrame() {
+bool VulkanDevice::endFrame() {
     const std::lock_guard lock(m_mutex);
-    if (!m_recording) return;
+    if (!m_recording) return false;
     Frame& frame = m_frames[m_frameIndex];
     m_recording = false;
     if (!m_headless) transitionImage(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-    if (!check(vkEndCommandBuffer(frame.commands), "vkEndCommandBuffer")) return;
+    if (!check(watch(vkEndCommandBuffer(frame.commands)), "vkEndCommandBuffer")) {
+        markLost();
+        return false;
+    }
 
     VkCommandBufferSubmitInfo commandInfo{};
     commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
@@ -514,10 +521,15 @@ void VulkanDevice::endFrame() {
         submit.pSignalSemaphoreInfos = &signal;
     }
     const std::lock_guard queue(m_queueMutex);
-    if (!check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence), "vkQueueSubmit2")) return;
-    if (!m_headless) presentImage();
+    if (!check(watch(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence)),
+               "vkQueueSubmit2")) {
+        markLost();
+        return false;
+    }
+    const bool presented = m_headless || presentImage();
 
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
+    return presented;
 }
 
 } // namespace stratus::vulkan

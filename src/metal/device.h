@@ -5,6 +5,8 @@
 #include "texture_format.h"
 #include "transient_pool.h"
 
+#include <memory>
+#include <atomic>
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
@@ -69,7 +71,8 @@ public:
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
-    void endFrame() override;
+    bool endFrame() override;
+    bool isLost() const override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }
@@ -150,6 +153,7 @@ private:
     bool createBlitLibrary();
     MTL::RenderPipelineState* blitPipeline(MTL::PixelFormat format);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
+    void watch(MTL::CommandBuffer* commands, const char* what);
     bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait = false);
     uint32_t sampleCounts() const;
     bool clearSamples(MTL::Texture* texture);
@@ -183,6 +187,7 @@ private:
     uint32_t m_height = 0;
     bool m_headless = false;
     bool m_recording = false;
+    std::shared_ptr<std::atomic<bool>> m_lost = std::make_shared<std::atomic<bool>>(false);
 
     uint32_t m_target = 0;
     std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};

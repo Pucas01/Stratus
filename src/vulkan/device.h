@@ -64,7 +64,8 @@ public:
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
-    void endFrame() override;
+    bool endFrame() override;
+    bool isLost() const override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }
@@ -167,13 +168,15 @@ private:
     bool isComplete(const Readback& readback) const;
     void retire(std::function<void()> release);
     void releaseRetired(uint32_t frame);
-    void presentImage();
+    bool presentImage();
     TextureHandle createDepthTexture(const TextureDesc& desc);
     bool submitOnce(const std::function<void(VkCommandBuffer)>& record,
                     std::function<void()> release = {}, bool wait = false);
     bool uploadTexture(VkImage image, VkBuffer staging, VmaAllocation stagingAllocation,
                        const TextureShape& shape, bool generate);
     void collectUploads();
+    VkResult watch(VkResult result);
+    void markLost();
     void resetBindings();
     bool flushBindings();
     bool prepareDraw();
@@ -204,6 +207,7 @@ private:
     std::vector<VkFence> m_idleFences;
     std::unique_ptr<platform::IPlatform> m_platform;
     VkExtent2D m_requestedExtent{};
+    std::atomic<bool> m_lost = false;
     bool m_vsync = true;
     bool m_headless = false;
     bool m_inPass = false;

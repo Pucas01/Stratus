@@ -127,11 +127,7 @@ bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>
     record(encoder);
     encoder->endEncoding();
     if (!wait) {
-        const MTL::HandlerFunction report = [](MTL::CommandBuffer* done) {
-            if (done->status() == MTL::CommandBufferStatusError)
-                check(static_cast<MTL::CommandBuffer*>(nullptr), done->error(), "upload");
-        };
-        commands->addCompletedHandler(report);
+        watch(commands, "upload");
         commands->commit();
         return true;
     }
@@ -419,6 +415,7 @@ ReadbackStatus MetalDevice::collectReadback(ReadbackHandle readback, std::span<s
         return ReadbackStatus::Failed;
     }
     const MTL::CommandBufferStatus status = found->second.commands->status();
+    if (isLost()) return ReadbackStatus::Failed;
     if (status != MTL::CommandBufferStatusCompleted && status != MTL::CommandBufferStatusError)
         return ReadbackStatus::Pending;
     const bool ok = status == MTL::CommandBufferStatusCompleted;

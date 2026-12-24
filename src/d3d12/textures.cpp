@@ -686,6 +686,7 @@ ReadbackStatus D3D12Device::collectReadback(ReadbackHandle readback,
         logging::error("d3d12", "unknown readback, or its buffer has the wrong size");
         return ReadbackStatus::Failed;
     }
+    if (isLost()) return ReadbackStatus::Failed;
     if (m_frameFence->GetCompletedValue() < found->second.frame) return ReadbackStatus::Pending;
     const bool ok = copyOut(found->second, pixels);
     m_readbacks.erase(found);

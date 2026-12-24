@@ -582,9 +582,13 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
         static_cast<GLsizei>(instanceCount), vertexOffset);
 }
 
-void OpenGLDevice::endFrame() {
+bool OpenGLDevice::isLost() const {
+    return false;
+}
+
+bool OpenGLDevice::endFrame() {
     const Scope scope(*this);
-    if (!m_recording) return;
+    if (!m_recording) return false;
     m_recording = false;
     const uint32_t finished = m_frameIndex;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
@@ -592,7 +596,7 @@ void OpenGLDevice::endFrame() {
         m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         m_gl.Flush();
         m_frameEnded.notify_all();
-        return;
+        return true;
     }
     const auto width = static_cast<GLint>(m_width);
     const auto height = static_cast<GLint>(m_height);
@@ -607,6 +611,7 @@ void OpenGLDevice::endFrame() {
         m_pendingVsync.reset();
     }
     m_frameEnded.notify_all();
+    return true;
 }
 
 } // namespace stratus::opengl

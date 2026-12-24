@@ -56,7 +56,8 @@ public:
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
-    void endFrame() override;
+    bool endFrame() override;
+    bool isLost() const override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }

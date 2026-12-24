@@ -142,7 +142,8 @@ public:
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
-    void endFrame() override;
+    bool endFrame() override;
+    bool isLost() const override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
     ReadbackStatus collectReadback(ReadbackHandle readback,
                                    std::span<std::byte> pixels) override;

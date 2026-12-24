@@ -5,6 +5,23 @@
 #include <cstring>
 
 namespace stratus::metal {
+void MetalDevice::watch(MTL::CommandBuffer* commands, const char* what) {
+    const MTL::HandlerFunction report = [lost = m_lost, what](MTL::CommandBuffer* done) {
+        if (done->status() != MTL::CommandBufferStatusError) return;
+        NS::Error* error = done->error();
+        logging::error("metal", "%s: %s", what,
+                       error ? error->localizedDescription()->utf8String() : "failed");
+        if (error && (error->code() == MTL::CommandBufferErrorDeviceRemoved ||
+                      error->code() == MTL::CommandBufferErrorAccessRevoked))
+            lost->store(true);
+    };
+    commands->addCompletedHandler(report);
+}
+
+bool MetalDevice::isLost() const {
+    return *m_lost;
+}
+
 CommandList* MetalDevice::beginFrame() {
     NS::SharedPtr<MTL::CommandBuffer> previous;
     {
@@ -13,7 +30,7 @@ CommandList* MetalDevice::beginFrame() {
             logging::error("metal", "a frame is already being recorded");
             return nullptr;
         }
-        if (!m_headless && (m_width == 0 || m_height == 0)) return nullptr;
+        if (isLost() || (!m_headless && (m_width == 0 || m_height == 0))) return nullptr;
         previous = m_submitted[m_frameIndex];
     }
     const AutoreleasePool pool;
@@ -43,18 +60,20 @@ CommandList* MetalDevice::beginFrame() {
     return this;
 }
 
-void MetalDevice::endFrame() {
+bool MetalDevice::endFrame() {
     const std::lock_guard lock(m_mutex);
-    if (!m_recording) return;
+    if (!m_recording) return false;
     const AutoreleasePool pool;
     endRenderPass();
     if (m_drawable) m_commands->presentDrawable(m_drawable.get());
+    watch(m_commands.get(), "frame");
     m_commands->commit();
     m_submitted[m_frameIndex] = m_commands;
     m_commands.reset();
     m_drawable.reset();
     m_recording = false;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
+    return true;
 }
 
 void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {

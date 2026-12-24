@@ -663,12 +663,14 @@ void testDestroyAfterUpload(Context& context) {
     for (int i = 0; i < 32; ++i) {
         stratus::CommandList* commands = context.device.beginFrame();
         if (!commands) return;
-        context.device.endFrame();
+        context.expect(context.device.endFrame(), "could not submit a frame");
+        context.expect(!context.device.endFrame(), "submitted a frame that never began");
         const auto texture =
             context.device.createTexture({.width = 512, .height = 512, .data = pixels});
         context.expect(static_cast<bool>(texture), "could not upload between frames");
         context.device.destroy(texture);
     }
+    context.expect(!context.device.isLost(), "the device was reported lost");
 }
 
 void testStageLinking(Context& context) {

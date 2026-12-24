@@ -259,11 +259,24 @@ VulkanDevice::~VulkanDevice() {
     if (m_instance.instance) vkb::destroy_instance(m_instance);
 }
 
+void VulkanDevice::markLost() {
+    if (!m_lost.exchange(true)) logging::error("vk", "the device is lost");
+}
+
+VkResult VulkanDevice::watch(VkResult result) {
+    if (result == VK_ERROR_DEVICE_LOST) markLost();
+    return result;
+}
+
+bool VulkanDevice::isLost() const {
+    return m_lost;
+}
+
 void VulkanDevice::waitIdle() {
     const std::lock_guard lock(m_mutex);
     {
         const std::lock_guard queue(m_queueMutex);
-        vkDeviceWaitIdle(m_device.device);
+        watch(vkDeviceWaitIdle(m_device.device));
     }
     collectUploads();
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)

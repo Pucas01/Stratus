@@ -12,7 +12,7 @@ CommandList* D3D12Device::beginFrame() {
         logging::error("d3d12", "a frame is already being recorded");
         return nullptr;
     }
-    if (!m_headless && (m_width == 0 || m_height == 0)) return nullptr;
+    if (isLost() || (!m_headless && (m_width == 0 || m_height == 0))) return nullptr;
 
     Frame& frame = m_frames[m_frameIndex];
     waitFor(m_frameFence.Get(), frame.value);
@@ -56,26 +56,28 @@ CommandList* D3D12Device::beginFrame() {
     return this;
 }
 
-void D3D12Device::endFrame() {
+bool D3D12Device::endFrame() {
     const std::lock_guard lock(m_mutex);
-    if (!m_recording) return;
+    if (!m_recording) return false;
     endRenderPass();
     if (!m_headless)
         transition(m_list.Get(), m_backBuffers[m_backIndex].Get(),
                    D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     m_recording = false;
-    if (check(m_list->Close(), "Close")) {
+    bool ok = check(m_list->Close(), "Close");
+    if (ok) {
         ID3D12CommandList* lists[] = {m_list.Get()};
         m_queue->ExecuteCommandLists(1, lists);
         if (!m_headless) {
             const UINT flags = !m_vsync && m_swapFlags ? DXGI_PRESENT_ALLOW_TEARING : 0;
-            check(m_swapchain->Present(m_vsync ? 1 : 0, flags), "Present");
+            ok = check(m_swapchain->Present(m_vsync ? 1 : 0, flags), "Present");
         }
     }
-    check(m_queue->Signal(m_frameFence.Get(), ++m_frameValue), "Signal");
+    ok = check(m_queue->Signal(m_frameFence.Get(), ++m_frameValue), "Signal") && ok;
     m_frames[m_frameIndex].value = m_frameValue;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
     reportMessages();
+    return ok && !isLost();
 }
 
 void D3D12Device::beginRenderPass(const RenderPassDesc& desc) {

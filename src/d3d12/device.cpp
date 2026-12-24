@@ -353,6 +353,10 @@ bool D3D12Device::submitOnce(const std::function<bool(Submission&)>& record, boo
     return true;
 }
 
+bool D3D12Device::isLost() const {
+    return FAILED(m_device->GetDeviceRemovedReason());
+}
+
 void D3D12Device::waitIdle() {
     const std::lock_guard lock(m_mutex);
     if (!check(m_queue->Signal(m_uploadFence.Get(), ++m_uploadValue), "Signal")) return;

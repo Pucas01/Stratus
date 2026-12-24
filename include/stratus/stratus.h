@@ -621,10 +621,16 @@ public:
     virtual void setVsync(bool vsync) = 0;
     /// @brief Starts a frame.
     /// @return The command list, or nullptr when there is nothing to draw into, such as a minimized
-    /// window. Skip the frame then.
+    /// window, or when the device is lost. Skip the frame then.
     virtual CommandList* beginFrame() = 0;
     /// @brief Submits the frame and presents it to the window.
-    virtual void endFrame() = 0;
+    /// @return False if there was no frame, or it could not be submitted or presented.
+    virtual bool endFrame() = 0;
+    /// @brief Whether the GPU or driver dropped the device.
+    ///
+    /// A lost device cannot be used again. Destroy it, create a new one and create every resource
+    /// again. OpenGL and OpenGL ES does not report it.
+    virtual bool isLost() const = 0;
     /// @brief Reads a whole render target and waits for the GPU. Call outside a frame.
     virtual bool readTexture(TextureHandle texture, std::span<std::byte> pixels) = 0;
     /// @brief Fetches a readback without waiting. Ready frees the handle.

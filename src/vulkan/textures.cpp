@@ -115,7 +115,7 @@ VkFormat VulkanDevice::depthFormatFor(TextureFormat format) const {
 void VulkanDevice::collectUploads() {
     const std::lock_guard upload(m_uploadMutex);
     std::erase_if(m_uploads, [this](Upload& entry) {
-        if (vkGetFenceStatus(m_device.device, entry.fence) != VK_SUCCESS) return false;
+        if (watch(vkGetFenceStatus(m_device.device, entry.fence)) == VK_NOT_READY) return false;
         vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &entry.commands);
         if (entry.release) entry.release();
         m_idleFences.push_back(entry.fence);
@@ -176,11 +176,12 @@ bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record
     submit.pCommandBufferInfos = &commandInfo;
     {
         const std::lock_guard queue(m_queueMutex);
-        if (!check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, entry.fence), "vkQueueSubmit2"))
+        if (!check(watch(vkQueueSubmit2(m_graphicsQueue, 1, &submit, entry.fence)),
+                   "vkQueueSubmit2"))
             return discard();
     }
-    const bool ok = !wait || check(vkWaitForFences(m_device.device, 1, &entry.fence, VK_TRUE,
-                                                   UINT64_MAX),
+    const bool ok = !wait || check(watch(vkWaitForFences(m_device.device, 1, &entry.fence, VK_TRUE,
+                                                         UINT64_MAX)),
                                    "vkWaitForFences");
     m_uploads.push_back(std::move(entry));
     return ok;
@@ -365,6 +366,7 @@ ReadbackStatus VulkanDevice::collectReadback(ReadbackHandle readback, std::span<
         logging::error("vk", "unknown readback, or its buffer has the wrong size");
         return ReadbackStatus::Failed;
     }
+    if (m_lost) return ReadbackStatus::Failed;
     if (!isComplete(found->second)) return ReadbackStatus::Pending;
     const bool ok = copyReadback(found->second, pixels);
     vmaDestroyBuffer(m_allocator, found->second.buffer, found->second.allocation);
