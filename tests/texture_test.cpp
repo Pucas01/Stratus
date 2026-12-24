@@ -473,6 +473,95 @@ void testMultipleTargets(Context& context) {
     context.device.destroy(second);
 }
 
+void testMultisample(Context& context) {
+    struct Corner {
+        std::array<float, 4> position;
+        std::array<float, 4> color;
+    };
+    constexpr std::array<float, 4> kSolid{1.0f, 1.0f, 1.0f, 1.0f};
+    constexpr std::array<Corner, 3> kCorners{{{{0.0f, 0.8f, 0.0f, 1.0f}, kSolid},
+                                              {{-0.8f, -0.7f, 0.0f, 1.0f}, kSolid},
+                                              {{0.7f, -0.5f, 0.0f, 1.0f}, kSolid}}};
+    const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                            "test_triangle.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(context.device, stratus::ShaderStage::Fragment,
+                                              "test_triangle.frag.spv", "psMain");
+    const auto corners = context.device.createBuffer(
+        {std::as_bytes(std::span(kCorners)), stratus::BufferUsage::Storage});
+
+    const auto partialPixels = [&](stratus::TextureHandle texture) {
+        Image image(static_cast<size_t>(kSize) * kSize * kBytesPerPixel);
+        context.expect(context.device.readTexture(texture, image), "could not read the resolve");
+        context.expect(pixelAt(image, kHalf, kHalf)[0] == 255 && pixelAt(image, 0, 0)[0] == 0,
+                       "multisampled triangle is missing");
+        int partial = 0;
+        for (uint32_t y = 0; y < kSize; ++y)
+            for (uint32_t x = 0; x < kSize; ++x) {
+                const int red = pixelAt(image, x, y)[0];
+                if (red > kTolerance && red < 255 - kTolerance) ++partial;
+            }
+        return partial;
+    };
+
+    const auto run = [&](uint32_t samples) {
+        stratus::PipelineDesc desc{vertex, fragment, stratus::TextureFormat::RGBA8};
+        desc.depthStencil = true;
+        desc.depth = {.test = true, .write = true, .compare = stratus::CompareOp::Less};
+        desc.samples = samples;
+        const auto pipeline = context.device.createPipeline(desc);
+        const auto color = context.device.createTexture(
+            {.width = kSize, .height = kSize, .renderTarget = true, .samples = samples});
+        const auto depth =
+            context.device.createTexture({.format = stratus::TextureFormat::DepthStencil,
+                                          .width = kSize,
+                                          .height = kSize,
+                                          .renderTarget = true,
+                                          .samples = samples});
+        const auto resolved =
+            context.device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
+        const auto copied =
+            context.device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
+        context.expect(pipeline && color && depth && resolved && copied,
+                       "could not create multisampled resources");
+
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return;
+        stratus::RenderPassDesc pass{.target = color, .depthStencil = depth};
+        if (samples > 1) pass.resolveTarget = resolved;
+        commands->beginRenderPass(pass);
+        commands->setPipeline(pipeline);
+        commands->setBuffer(0, corners);
+        commands->draw(3);
+        commands->endRenderPass();
+        context.expect(commands->blit({.source = color, .target = copied}),
+                       "could not copy the multisampled texture");
+        context.device.endFrame();
+
+        if (samples == 1) {
+            context.expect(partialPixels(copied) == 0, "one sample smoothed the edges");
+        } else {
+            context.expect(partialPixels(resolved) > 0, "resolve target has hard edges");
+            context.expect(partialPixels(copied) > 0, "blit did not resolve the samples");
+            Image image(static_cast<size_t>(kSize) * kSize * kBytesPerPixel);
+            context.expect(!context.device.readTexture(color, image),
+                           "read a multisampled texture");
+        }
+        context.device.destroy(pipeline);
+        context.device.destroy(color);
+        context.device.destroy(depth);
+        context.device.destroy(resolved);
+        context.device.destroy(copied);
+    };
+
+    run(1);
+    run(4);
+    if (context.device.maxSamples() > 4) run(context.device.maxSamples());
+    context.expect(!context.device.createTexture(
+                       {.width = kSize, .height = kSize, .renderTarget = true, .samples = 3}),
+                   "created a texture with three samples");
+    context.device.destroy(corners);
+}
+
 void testFloatDepth(Context& context) {
     const auto depth = context.device.createTexture({.format = stratus::TextureFormat::Depth32F,
                                                      .width = kSize,
@@ -1039,6 +1128,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testUpdates(context);
     testTargets(context);
     testMultipleTargets(context);
+    testMultisample(context);
     testFloatDepth(context);
     testSwizzle(context);
     testBlit(context);
