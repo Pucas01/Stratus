@@ -9,6 +9,10 @@ namespace {
 
 constexpr uint32_t kBlockSize = 4;
 
+bool resolvable(TextureFormat format) {
+    return !isDepth(format) && format != TextureFormat::R32F;
+}
+
 } // namespace
 
 FormatBlock formatBlock(TextureFormat format) {
@@ -51,6 +55,11 @@ bool resolvePipelineLayout(const PipelineDesc& desc, const char* tag, PassLayout
     layout.window = !desc.colorFormat;
     layout.hasDepth = desc.depthStencil;
     if (desc.depthStencil) layout.depth = desc.depthFormat;
+    layout.samples = desc.samples;
+    if (layout.window && layout.samples != 1) {
+        logging::error(tag, "the window has one sample, blit a multisampled texture into it");
+        return false;
+    }
     if (desc.depthStencil && !isDepth(desc.depthFormat)) {
         logging::error(tag, "the depth format has to be a depth format");
         return false;
@@ -70,6 +79,20 @@ bool resolvePipelineLayout(const PipelineDesc& desc, const char* tag, PassLayout
         }
     }
     return true;
+}
+
+bool validSamples(uint32_t samples, uint32_t supported, const char* tag) {
+    if (std::has_single_bit(samples) && (samples & supported)) return true;
+    logging::error(tag, "%u samples are not supported", samples);
+    return false;
+}
+
+bool canResolve(const TextureShape& source, const TextureShape& target, const char* tag) {
+    if (source.samples > 1 && target.samples == 1 && source.format == target.format &&
+        resolvable(source.format) && source.width == target.width && source.height == target.height)
+        return true;
+    logging::error(tag, "samples are resolved between render targets of one format and size");
+    return false;
 }
 
 bool isCompressed(TextureFormat format) {
@@ -117,6 +140,10 @@ bool resolveArea(Rect area, const TextureShape& shape, Rect& result) {
 
 bool resolveReadback(const TextureShape& shape, std::span<const Rect> areas, const char* tag,
                      std::vector<Rect>& resolved, size_t& bytes) {
+    if (shape.samples != 1) {
+        logging::error(tag, "a multisampled texture is resolved before it is read");
+        return false;
+    }
     constexpr Rect kWhole{};
     if (areas.empty()) areas = std::span(&kWhole, 1);
     resolved.resize(areas.size());
@@ -139,6 +166,10 @@ bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const Texture
     }
     if (source.layers != 1 || isCompressed(source.format)) {
         logging::error(tag, "only uncompressed 2D textures can be copied");
+        return false;
+    }
+    if (target.samples != 1 || (source.samples != 1 && !resolvable(source.format))) {
+        logging::error(tag, "a blit cannot resolve these samples");
         return false;
     }
     if (isDepth(source.format) || isDepth(target.format)) {
@@ -165,6 +196,7 @@ bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shap
     const uint32_t full = fullMipCount(desc.width, desc.height);
     const uint32_t levels = desc.mipLevels == kFullMipChain ? full : desc.mipLevels;
     shape = {desc.format, desc.width, desc.height, desc.layers, levels};
+    shape.samples = desc.samples;
 
     if (depth && (!desc.renderTarget || !desc.data.empty() || levels != 1)) {
         logging::error(tag, "a depth texture is a 2D render target without data or mipmaps");
@@ -172,6 +204,10 @@ bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shap
     }
     if (desc.renderTarget && !depth && (isCompressed(desc.format) || levels != 1)) {
         logging::error(tag, "a color render target is uncompressed with one mip level");
+        return false;
+    }
+    if (desc.samples != 1 && (!desc.renderTarget || !desc.data.empty())) {
+        logging::error(tag, "a multisampled texture is a render target without data");
         return false;
     }
     if (levels > full) {
@@ -200,6 +236,10 @@ bool validRegion(const TextureShape& shape, const TextureRegion& region, size_t 
     if (isDepth(shape.format) || region.mipLevel >= shape.levels || region.layer >= shape.layers ||
         region.width == 0 || region.height == 0) {
         logging::error(tag, "texture region does not exist");
+        return false;
+    }
+    if (shape.samples != 1) {
+        logging::error(tag, "a multisampled texture cannot be updated");
         return false;
     }
     const uint32_t width = mipSize(shape.width, region.mipLevel);

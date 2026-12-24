@@ -354,10 +354,11 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
     imageInfo.extent = {desc.width, desc.height, 1};
     imageInfo.mipLevels = 1;
     imageInfo.arrayLayers = 1;
-    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.samples = static_cast<VkSampleCountFlagBits>(desc.samples);
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (desc.samples > 1 && !supportsSamples(imageInfo)) return {};
 
     VmaAllocationCreateInfo imageAllocation{};
     imageAllocation.usage = VMA_MEMORY_USAGE_AUTO;
@@ -367,6 +368,7 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
     texture.renderTarget = true;
     texture.depth = true;
     texture.shape = {desc.format, desc.width, desc.height};
+    texture.shape.samples = desc.samples;
     if (!check(vmaCreateImage(m_allocator, &imageInfo, &imageAllocation, &texture.image,
                               &texture.allocation, nullptr),
                "vmaCreateImage"))
@@ -405,10 +407,111 @@ TextureHandle VulkanDevice::createDepthTexture(const TextureDesc& desc) {
     return {id};
 }
 
+bool VulkanDevice::supportsSamples(const VkImageCreateInfo& info) const {
+    VkImageFormatProperties properties{};
+    const VkResult found = vkGetPhysicalDeviceImageFormatProperties(
+        m_device.physical_device.physical_device, info.format, info.imageType, info.tiling,
+        info.usage, info.flags, &properties);
+    if (found == VK_SUCCESS && (properties.sampleCounts & info.samples)) return true;
+    logging::error("vk", "this adapter cannot multisample that format");
+    return false;
+}
+
+TextureHandle VulkanDevice::createMultisampled(const TextureShape& shape) {
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = textureFormat(shape.format);
+    imageInfo.extent = {shape.width, shape.height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = static_cast<VkSampleCountFlagBits>(shape.samples);
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!supportsSamples(imageInfo)) return {};
+
+    VmaAllocationCreateInfo imageAllocation{};
+    imageAllocation.usage = VMA_MEMORY_USAGE_AUTO;
+
+    Texture texture;
+    texture.extent = {shape.width, shape.height};
+    texture.renderTarget = true;
+    texture.shape = shape;
+    if (!check(vmaCreateImage(m_allocator, &imageInfo, &imageAllocation, &texture.image,
+                              &texture.allocation, nullptr),
+               "vmaCreateImage"))
+        return {};
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = texture.image;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = imageInfo.format;
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    const bool ok =
+        check(vkCreateImageView(m_device.device, &viewInfo, nullptr, &texture.view),
+              "vkCreateImageView") &&
+        submitOnce([&](VkCommandBuffer commands) {
+            transition(commands, texture.image, 1, VK_IMAGE_LAYOUT_UNDEFINED,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            const VkClearColorValue black{};
+            vkCmdClearColorImage(commands, texture.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 &black, 1, &viewInfo.subresourceRange);
+            transition(commands, texture.image, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        });
+    if (!ok) {
+        vkDestroyImageView(m_device.device, texture.view, nullptr);
+        vmaDestroyImage(m_allocator, texture.image, texture.allocation);
+        return {};
+    }
+
+    const std::lock_guard lock(m_mutex);
+    const uint32_t id = m_nextId++;
+    m_textures.emplace(id, texture);
+    return {id};
+}
+
+bool VulkanDevice::createResolved(Texture& texture) {
+    if (texture.shape.samples == 1 || texture.resolved) return true;
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = textureFormat(texture.shape.format);
+    imageInfo.extent = {texture.shape.width, texture.shape.height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+    VmaAllocationCreateInfo allocationInfo{};
+    allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    return check(vmaCreateImage(m_allocator, &imageInfo, &allocationInfo, &texture.resolved,
+                                &texture.resolvedAllocation, nullptr),
+                 "vmaCreateImage");
+}
+
+void VulkanDevice::resolveSamples(VkCommandBuffer commands, const Texture& texture) {
+    transition(commands, texture.resolved, 1, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageResolve region{};
+    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {texture.shape.width, texture.shape.height, 1};
+    vkCmdResolveImage(commands, texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      texture.resolved, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    transition(commands, texture.resolved, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+}
+
 TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     TextureShape shape;
     if (!resolveTexture(desc, "vk", shape)) return {};
+    if (!validSamples(shape.samples, m_sampleCounts, "vk")) return {};
     if (isDepth(shape.format)) return createDepthTexture(desc);
+    if (shape.samples > 1) return createMultisampled(shape);
     if (!supportsFormat(shape.format)) {
         logging::error("vk", "texture format is not supported by this adapter");
         return {};
@@ -545,6 +648,7 @@ bool VulkanDevice::blit(const BlitDesc& desc) {
     Rect from;
     Rect to;
     if (!resolveBlit(desc, input.shape, outputShape, "vk", from, to)) return false;
+    if (!createResolved(source->second)) return false;
 
     const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     const bool depth = input.depth;
@@ -552,6 +656,8 @@ bool VulkanDevice::blit(const BlitDesc& desc) {
                                              : VkImageAspectFlags{VK_IMAGE_ASPECT_COLOR_BIT};
     transition(commands, input.image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects);
+    if (input.resolved) resolveSamples(commands, input);
+    const VkImage pixels = input.resolved ? input.resolved : input.image;
     VkImage output = VK_NULL_HANDLE;
     if (window) {
         transitionImage(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -586,7 +692,7 @@ bool VulkanDevice::blit(const BlitDesc& desc) {
         region.dstOffsets[1].z = 1;
         const bool linear =
             desc.filter == Filter::Linear && input.shape.format != TextureFormat::R32F;
-        vkCmdBlitImage(commands, input.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output,
+        vkCmdBlitImage(commands, pixels, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, output,
                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
@@ -691,6 +797,7 @@ void VulkanDevice::destroy(TextureHandle texture) {
         vkDestroyImageView(m_device.device, gone.attachmentView, nullptr);
         vkDestroyImageView(m_device.device, gone.view, nullptr);
         vmaDestroyImage(m_allocator, gone.image, gone.allocation);
+        vmaDestroyImage(m_allocator, gone.resolved, gone.resolvedAllocation);
     });
     m_textures.erase(found);
 }

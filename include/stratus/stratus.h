@@ -112,6 +112,7 @@ enum class VertexFormat {
     Float4,
     UByte4Norm,
     UInt,
+    Byte4Norm,
 };
 
 enum class BlendFactor {
@@ -284,6 +285,7 @@ struct TextureDesc {
     uint32_t mipLevels = 1;
     bool generateMipmaps = false;
     ComponentMapping swizzle{};
+    uint32_t samples = 1;
 };
 
 struct TextureRegion {
@@ -377,6 +379,7 @@ struct PipelineDesc {
     std::span<const ColorTarget> extraTargets;
     FillMode fill = FillMode::Solid;
     bool depthClip = true;
+    uint32_t samples = 1;
 };
 
 struct RenderPassDesc {
@@ -388,6 +391,7 @@ struct RenderPassDesc {
     float clearDepth = 1.0f;
     uint8_t clearStencil = 0;
     std::span<const TextureHandle> extraTargets;
+    TextureHandle resolveTarget;
 };
 
 struct BlitDesc {
@@ -451,6 +455,7 @@ public:
     virtual bool supportsFormat(TextureFormat format) const = 0;
     virtual bool supportsWireframe() const = 0;
     virtual bool supportsDepthClamp() const = 0;
+    virtual uint32_t maxSamples() const = 0;
     virtual void resize(uint32_t width, uint32_t height) = 0;
     virtual void setVsync(bool vsync) = 0;
     virtual CommandList* beginFrame() = 0;

@@ -65,6 +65,7 @@ public:
     bool supportsFormat(TextureFormat format) const override;
     bool supportsWireframe() const override { return true; }
     bool supportsDepthClamp() const override { return true; }
+    uint32_t maxSamples() const override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -111,6 +112,7 @@ private:
         bool renderTarget = false;
         bool depth = false;
         TextureShape shape;
+        NS::SharedPtr<MTL::Texture> resolved;
     };
 
     struct Shader {
@@ -147,6 +149,10 @@ private:
     MTL::RenderPipelineState* blitPipeline(MTL::PixelFormat format);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
     bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record);
+    uint32_t sampleCounts() const;
+    bool clearSamples(MTL::Texture* texture);
+    MTL::Texture* resolveSamples(Texture& texture);
+    void attachResolve(MTL::RenderPassColorAttachmentDescriptor* color, TextureHandle target);
     void recordReadback(MTL::BlitCommandEncoder* encoder, const Texture& texture,
                         MTL::Buffer* buffer, std::span<const Rect> areas);
     void resetBindings();
@@ -179,6 +185,7 @@ private:
     uint32_t m_target = 0;
     std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};
     uint32_t m_depthTarget = 0;
+    uint32_t m_resolveTarget = 0;
     PassLayout m_passLayout;
     uint32_t m_passWidth = 0;
     uint32_t m_passHeight = 0;

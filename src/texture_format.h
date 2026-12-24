@@ -18,6 +18,7 @@ struct TextureShape {
     uint32_t height = 0;
     uint32_t layers = 1;
     uint32_t levels = 1;
+    uint32_t samples = 1;
 };
 
 struct PassLayout {
@@ -26,12 +27,15 @@ struct PassLayout {
     uint32_t colorCount = 1;
     bool hasDepth = false;
     TextureFormat depth = TextureFormat::DepthStencil;
+    uint32_t samples = 1;
     bool operator==(const PassLayout&) const = default;
 };
 
 bool isDepth(TextureFormat format);
 bool isAstc(TextureFormat format);
 bool resolvePipelineLayout(const PipelineDesc& desc, const char* tag, PassLayout& layout);
+bool validSamples(uint32_t samples, uint32_t supported, const char* tag);
+bool canResolve(const TextureShape& source, const TextureShape& target, const char* tag);
 FormatBlock formatBlock(TextureFormat format);
 bool isCompressed(TextureFormat format);
 uint32_t mipSize(uint32_t size, uint32_t level);

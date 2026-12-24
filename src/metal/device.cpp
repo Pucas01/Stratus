@@ -1,11 +1,20 @@
 #include "metal/device.h"
 #include "stratus/log.h"
 
+#include <CoreGraphics/CoreGraphics.h>
+
 namespace stratus::metal {
 namespace {
 
 constexpr std::array<std::byte, 16> kDefaultBytes{};
 constexpr uint32_t kOpaqueWhite = 0xFFFFFFFF;
+
+void setDefaultColorspace(CA::MetalLayer* layer) {
+    if (layer->colorspace()) return;
+    CGColorSpaceRef colorspace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    layer->setColorspace(colorspace);
+    CGColorSpaceRelease(colorspace);
+}
 
 } // namespace
 
@@ -42,6 +51,7 @@ bool MetalDevice::init(const DeviceDesc& desc) {
         m_layer->setDevice(m_device.get());
         m_layer->setPixelFormat(kWindowFormat);
         m_layer->setFramebufferOnly(true);
+        setDefaultColorspace(m_layer.get());
         m_width = desc.width;
         m_height = desc.height;
         setVsync(desc.vsync);

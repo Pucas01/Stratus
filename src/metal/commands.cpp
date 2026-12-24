@@ -69,6 +69,7 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
     m_target = 0;
     m_extraTargets = {};
     m_depthTarget = 0;
+    m_resolveTarget = 0;
 
     const auto found = m_textures.find(desc.target.id);
     if (!desc.extraTargets.empty()) {
@@ -80,6 +81,7 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
                     !extra->second.depth &&
                     extra->second.shape.width == found->second.shape.width &&
                     extra->second.shape.height == found->second.shape.height &&
+                    extra->second.shape.samples == found->second.shape.samples &&
                     desc.extraTargets[i].id != desc.target.id;
             for (size_t j = 0; valid && j < i; ++j)
                 valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
@@ -96,6 +98,7 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
         height = found->second.shape.height;
         layout.window = false;
         layout.colors[0] = found->second.shape.format;
+        layout.samples = found->second.shape.samples;
         for (const TextureHandle handle : desc.extraTargets) {
             const Texture& extra = m_textures.at(handle.id);
             m_extraTargets[layout.colorCount - 1] = handle.id;
@@ -123,11 +126,15 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
                                                    desc.clearColor.b, desc.clearColor.a));
     }
 
+    if (desc.resolveTarget) attachResolve(pass->colorAttachments()->object(0), desc.resolveTarget);
+
     if (desc.depthStencil) {
         const auto depth = m_textures.find(desc.depthStencil.id);
         if (depth == m_textures.end() || !depth->second.depth ||
             depth->second.shape.width != width || depth->second.shape.height != height) {
             logging::error("metal", "depth texture is missing or does not match the target size");
+        } else if (depth->second.shape.samples != layout.samples) {
+            logging::error("metal", "depth texture has other samples than the target");
         } else {
             const MTL::LoadAction load =
                 desc.clearDepthStencil ? MTL::LoadActionClear : MTL::LoadActionLoad;
@@ -161,6 +168,20 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
     m_dirty = true;
 }
 
+void MetalDevice::attachResolve(MTL::RenderPassColorAttachmentDescriptor* color,
+                                TextureHandle target) {
+    const auto source = m_textures.find(m_target);
+    const auto found = m_textures.find(target.id);
+    if (source == m_textures.end() || found == m_textures.end() || !found->second.renderTarget) {
+        logging::error("metal", "samples are resolved from one render target into another");
+        return;
+    }
+    if (!canResolve(source->second.shape, found->second.shape, "metal")) return;
+    color->setResolveTexture(found->second.handle.get());
+    color->setStoreAction(MTL::StoreActionStoreAndMultisampleResolve);
+    m_resolveTarget = target.id;
+}
+
 void MetalDevice::endRenderPass() {
     const std::lock_guard lock(m_mutex);
     if (!m_encoder) return;
@@ -170,6 +191,7 @@ void MetalDevice::endRenderPass() {
     m_target = 0;
     m_extraTargets = {};
     m_depthTarget = 0;
+    m_resolveTarget = 0;
 }
 
 void MetalDevice::setViewport(const Viewport& viewport) {
@@ -308,15 +330,17 @@ void MetalDevice::resetBindings() {
 }
 
 bool MetalDevice::isTarget(uint32_t texture) const {
-    return texture != 0 && (texture == m_target || texture == m_depthTarget ||
-                            std::ranges::find(m_extraTargets, texture) != m_extraTargets.end());
+    return texture != 0 &&
+           (texture == m_target || texture == m_depthTarget || texture == m_resolveTarget ||
+            std::ranges::find(m_extraTargets, texture) != m_extraTargets.end());
 }
 
 void MetalDevice::flushBindings() {
     MTL::RenderCommandEncoder* encoder = m_encoder.get();
     for (uint32_t slot = 0; slot < kMaxTextureSlots; ++slot) {
         auto found = m_textures.find(m_boundTextures[slot]);
-        if (found == m_textures.end() || isTarget(m_boundTextures[slot]))
+        if (found == m_textures.end() || isTarget(m_boundTextures[slot]) ||
+            found->second.shape.samples != 1)
             found = m_textures.find(m_defaultTexture.id);
         MTL::Texture* texture = found->second.handle.get();
         encoder->setVertexTexture(texture, slot);

@@ -108,12 +108,13 @@ if(APPLE)
         src/metal/device.cpp
         src/metal/implementation.cpp
         src/metal/resources.cpp
+        src/metal/samples.cpp
         src/metal/textures.cpp
         src/metal/translate.cpp)
     target_compile_definitions(stratus PRIVATE STRATUS_HAS_METAL)
     target_include_directories(stratus SYSTEM PRIVATE "${metal-cpp_SOURCE_DIR}")
     target_link_libraries(stratus PRIVATE spirv-cross-msl "-framework Foundation"
-        "-framework Metal" "-framework QuartzCore")
+        "-framework Metal" "-framework QuartzCore" "-framework CoreGraphics")
 else()
     target_sources(stratus PRIVATE
         src/platform/platform_factory.cpp

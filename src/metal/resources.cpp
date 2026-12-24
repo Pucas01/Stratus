@@ -63,6 +63,7 @@ MTL::VertexFormat vertexFormat(VertexFormat format) {
         case VertexFormat::Float4: return MTL::VertexFormatFloat4;
         case VertexFormat::UByte4Norm: return MTL::VertexFormatUChar4Normalized;
         case VertexFormat::UInt: return MTL::VertexFormatUInt;
+        case VertexFormat::Byte4Norm: return MTL::VertexFormatChar4Normalized;
     }
     return MTL::VertexFormatInvalid;
 }
@@ -216,6 +217,7 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
 
     Pipeline pipeline;
     if (!resolvePipelineLayout(desc, "metal", pipeline.layout)) return {};
+    if (!validSamples(desc.samples, sampleCounts(), "metal")) return {};
     if (!validVertexLayout(desc)) {
         logging::error("metal", "pipeline vertex layout is invalid");
         return {};
@@ -224,6 +226,7 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
     const auto info = own(MTL::RenderPipelineDescriptor::alloc()->init());
     info->setVertexFunction(vertex.get());
     info->setFragmentFunction(fragment.get());
+    info->setRasterSampleCount(desc.samples);
 
     MTL::VertexDescriptor* vertices = MTL::VertexDescriptor::vertexDescriptor();
     for (const VertexAttribute& attribute : desc.attributes) {

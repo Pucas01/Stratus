@@ -3,6 +3,7 @@
 #include "stratus/log.h"
 
 #include <algorithm>
+#include <bit>
 #include <string_view>
 
 namespace stratus::opengl {
@@ -56,6 +57,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         m_gl.DebugMessageCallback(logMessage, nullptr);
     }
     queryExtensions();
+    querySamples();
 #if !defined(__ANDROID__)
     if (!m_es && !m_gl.PolygonMode) {
         logging::error("gl", "glPolygonMode is missing");
@@ -97,6 +99,7 @@ OpenGLDevice::~OpenGLDevice() {
     for (auto& [id, texture] : m_textures) {
         m_gl.DeleteFramebuffers(1, &texture.framebuffer);
         m_gl.DeleteTextures(1, &texture.name);
+        m_gl.DeleteTextures(1, &texture.resolved);
     }
     for (auto& [id, sampler] : m_samplers)
         m_gl.DeleteSamplers(1, &sampler);
@@ -142,6 +145,14 @@ void OpenGLDevice::retire(std::function<void()> destroyLater) {
 void OpenGLDevice::release() {
     if (--m_contextDepth == 0) m_context->releaseCurrent();
     m_mutex.unlock();
+}
+
+void OpenGLDevice::querySamples() {
+    GLint color = 1;
+    GLint depth = 1;
+    m_gl.GetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &color);
+    m_gl.GetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &depth);
+    m_maxSamples = std::bit_floor(static_cast<uint32_t>(std::max(std::min(color, depth), 1)));
 }
 
 void OpenGLDevice::queryExtensions() {

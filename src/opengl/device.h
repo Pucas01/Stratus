@@ -50,6 +50,7 @@ public:
     bool supportsFormat(TextureFormat format) const override;
     bool supportsWireframe() const override { return !m_es; }
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
+    uint32_t maxSamples() const override { return m_maxSamples; }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -92,6 +93,7 @@ private:
         uint32_t height = 0;
         bool depth = false;
         TextureShape shape;
+        GLuint resolved = 0;
     };
 
     struct Buffer {
@@ -200,6 +202,12 @@ private:
     void bindSamplers(const Pipeline& pipeline);
     void bindBuffers();
     bool isTarget(uint32_t texture) const;
+    void querySamples();
+    uint32_t sampleCounts() const { return m_maxSamples * 2 - 1; }
+    TextureHandle createMultisampled(const TextureShape& shape);
+    void attachResolve(TextureHandle texture);
+    void copySamples(const Texture& source, GLuint target);
+    GLuint resolveSamples(Texture& texture);
     bool readColor(const Texture& texture, std::span<std::byte> pixels);
     bool readDepth(const Texture& texture, std::span<std::byte> pixels);
     void dispatchDepthRead(const Texture& texture, std::span<const Rect> areas);
@@ -227,6 +235,7 @@ private:
     bool m_hasDepthClamp = false;
     std::array<GLsync, kFramesInFlight> m_frameFences{};
     float m_maxAnisotropy = 1.0f;
+    uint32_t m_maxSamples = 1;
     std::string m_adapterName;
 
     uint32_t m_width = 0;
@@ -236,6 +245,7 @@ private:
     bool m_passHasDepth = false;
     uint8_t m_stencilReference = 0;
     uint32_t m_depthTarget = 0;
+    uint32_t m_resolveTarget = 0;
     GLuint m_depthReadProgram = 0;
     SamplerHandle m_nearestSampler;
     uint32_t m_frameIndex = 0;

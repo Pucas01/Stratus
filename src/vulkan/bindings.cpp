@@ -173,7 +173,7 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set) {
         if (group == kTextureGroup) {
             auto found = m_textures.find(m_boundTextures[slot]);
             if (found == m_textures.end() || isTarget(m_boundTextures[slot]) ||
-                m_boundTextures[slot] == m_depthTarget)
+                m_boundTextures[slot] == m_depthTarget || found->second.shape.samples != 1)
                 found = m_textures.find(m_defaultTexture.id);
             images[slot] = {VK_NULL_HANDLE, found->second.view,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
