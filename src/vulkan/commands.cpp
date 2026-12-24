@@ -398,7 +398,10 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
 
 void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const std::lock_guard lock(m_mutex);
-    if (slot >= kMaxVertexBuffers) return;
+    if (slot >= kMaxVertexBuffers) {
+        logging::error("vk", "vertex buffer slot is out of range");
+        return;
+    }
     const auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
         logging::error("vk", "that buffer is not a vertex buffer");

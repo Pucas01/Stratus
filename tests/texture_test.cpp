@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -118,6 +119,65 @@ template <typename Value> void append(Image& data, const Value& value, size_t co
     const auto bytes = std::as_bytes(std::span(&value, 1));
     for (size_t i = 0; i < count; ++i)
         data.insert(data.end(), bytes.begin(), bytes.end());
+}
+
+void testCube(Context& context) {
+    const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                            "test_cube.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(context.device, stratus::ShaderStage::Fragment,
+                                              "test_cube.frag.spv", "psMain");
+    const auto pipeline =
+        context.device.createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
+    constexpr std::array<uint32_t, 6> kFaces{kPackedRed,   kPackedGreen, kPackedBlue,
+                                             kPackedWhite, kPackedBlack, kPackedRed};
+    const auto texture = context.device.createTexture(
+        {.type = stratus::TextureType::Cube,
+         .width = 1,
+         .height = 1,
+         .layers = 6,
+         .data = std::as_bytes(std::span(kFaces))});
+    context.expect(pipeline && texture, "could not create a cube map");
+
+    const auto previous = context.pipeline;
+    context.pipeline = pipeline;
+    const std::array<Pixel, 6> wanted{kRed, kGreen, kBlue, kWhite, Pixel{0, 0, 0, 255}, kRed};
+    bool faces = true;
+    for (uint32_t face = 0; face < wanted.size(); ++face)
+        faces &= matches(sample(context, texture, context.nearest, {static_cast<float>(face), 1.0f}),
+                         wanted[face]);
+    context.expect(faces, "a cube map face has the wrong texels");
+    context.pipeline = previous;
+
+    context.device.destroy(texture);
+    context.device.destroy(pipeline);
+}
+
+void testOtherThreadInFrame(Context& context) {
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+
+    stratus::TextureHandle texture;
+    stratus::TextureHandle target;
+    std::thread([&] {
+        const std::array<uint32_t, 1> blue{kPackedBlue};
+        const auto dropped = context.device.createTexture(
+            {.width = 1, .height = 1, .renderTarget = true});
+        context.device.destroy(dropped);
+        texture = context.device.createTexture(
+            {.width = 1, .height = 1, .data = std::as_bytes(std::span(blue))});
+        target = context.device.createTexture(
+            {.width = kSize, .height = kSize, .renderTarget = true});
+    }).join();
+
+    commands->beginRenderPass({.target = target});
+    draw(*commands, context, texture, context.nearest, {0.0f, 1.0f});
+    commands->endRenderPass();
+    context.device.endFrame();
+
+    context.expect(matches(sample(context, target, context.nearest, {0.0f, 1.0f}), kBlue),
+                   "resources made on another thread during a frame are wrong");
+    context.device.destroy(texture);
+    context.device.destroy(target);
 }
 
 void testMipLevels(Context& context) {
@@ -1121,6 +1181,9 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     if (!context.passed) return false;
 
     testMipLevels(context);
+    testCube(context);
+    testOtherThreadInFrame(context);
+    testThreads(context);
     testGeneratedMips(context);
     testRegeneratedMips(context);
     testFormats(context);

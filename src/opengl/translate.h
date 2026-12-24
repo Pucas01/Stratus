@@ -15,6 +15,7 @@ struct SamplerBinding {
     uint32_t textureSlot = 0;
     uint32_t samplerSlot = 0;
     bool array = false;
+    bool cube = false;
 };
 
 struct Translation {

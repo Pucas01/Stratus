@@ -37,13 +37,26 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         return false;
     }
     m_es = desc.backend == Backend::OpenGLES;
-    m_width = desc.width;
-    m_height = desc.height;
+    m_width = m_nextWidth = desc.width;
+    m_height = m_nextHeight = desc.height;
 
     const auto platform = platform::createPlatform();
     m_context = platform->createGlContext(desc.window, desc.width, desc.height,
                                           {m_es, desc.validation, desc.vsync});
     if (!m_context || !loadFunctions(*m_context, m_gl)) return false;
+    m_shared = m_context->createShared();
+    if (m_shared && m_shared->makeCurrent()) {
+        if (desc.validation) {
+            m_gl.Enable(GL_DEBUG_OUTPUT);
+            m_gl.Enable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+            m_gl.DebugMessageCallback(logMessage, nullptr);
+        }
+        m_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        m_shared->releaseCurrent();
+    } else {
+        logging::warn("gl", "no shared context, other threads wait for the frame to end");
+        m_shared.reset();
+    }
     const Scope scope(*this);
 
     const auto* renderer = reinterpret_cast<const char*>(m_gl.GetString(GL_RENDERER));
@@ -70,6 +83,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     m_gl.Disable(GL_DITHER);
 #if defined(GL_PROGRAM_POINT_SIZE)
     if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);
+    if (!m_es) m_gl.Enable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
 #endif
     m_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
@@ -88,8 +102,12 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
 }
 
 OpenGLDevice::~OpenGLDevice() {
-    if (m_recording) release();
     if (!m_context || !m_gl.Viewport || !m_context->makeCurrent()) return;
+    m_recording = false;
+    for (const GLsync fence : m_uploadFences)
+        m_gl.DeleteSync(fence);
+    for (const GLuint framebuffer : m_deadFramebuffers)
+        m_gl.DeleteFramebuffers(1, &framebuffer);
     for (auto& [id, pipeline] : m_pipelines)
         m_gl.DeleteProgram(pipeline.program);
     for (auto& [id, shader] : m_shaders)
@@ -117,33 +135,80 @@ OpenGLDevice::~OpenGLDevice() {
 
 void OpenGLDevice::waitIdle() {
     const Scope scope(*this);
+    if (m_usingShared)
+        for (const GLsync fence : m_frameFences)
+            if (fence)
+                m_gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
     m_gl.Finish();
 }
 
 void OpenGLDevice::setVsync(bool vsync) {
-    const Scope scope(*this);
-    if (!m_headless) m_context->setVsync(vsync);
+    const std::lock_guard lock(m_mutex);
+    if (m_headless) return;
+    m_pendingVsync = vsync;
+    if (!m_recording) const Scope scope(*this);
+}
+
+bool OpenGLDevice::recordingHere() const {
+    return m_recording && m_recorder == std::this_thread::get_id();
 }
 
 void OpenGLDevice::acquire() {
     m_mutex.lock();
     if (m_contextDepth++ != 0) return;
-    m_context->makeCurrent();
-    std::vector<std::function<void()>> retired;
-    {
-        const std::lock_guard lock(m_retiredMutex);
-        retired.swap(m_retired);
+    if (!recordingHere()) {
+        if (m_recording && m_shared) {
+            m_usingShared = true;
+            m_shared->makeCurrent();
+            m_applied = {};
+            return;
+        }
+        if (m_recording) {
+            m_contextDepth = 0;
+            m_frameEnded.wait(m_mutex, [this] { return !m_recording; });
+            m_contextDepth = 1;
+        }
+        m_context->makeCurrent();
     }
-    for (const std::function<void()>& destroyRetired : retired) destroyRetired();
+    applyPending();
 }
 
-void OpenGLDevice::retire(std::function<void()> destroyLater) {
-    const std::lock_guard lock(m_retiredMutex);
-    m_retired.push_back(std::move(destroyLater));
+void OpenGLDevice::applyPending() {
+    for (const GLsync fence : m_uploadFences) {
+        m_gl.WaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+        m_gl.DeleteSync(fence);
+    }
+    if (!m_uploadFences.empty()) m_applied = {};
+    m_uploadFences.clear();
+
+    if (!m_inPass) {
+        for (const uint32_t id : m_pendingFramebuffers) {
+            const auto found = m_textures.find(id);
+            if (found != m_textures.end()) attachFramebuffer(found->second);
+        }
+        m_pendingFramebuffers.clear();
+        for (const GLuint framebuffer : m_deadFramebuffers)
+            m_gl.DeleteFramebuffers(1, &framebuffer);
+        m_deadFramebuffers.clear();
+    }
+
+    if (m_pendingVsync && !m_recording) {
+        m_context->setVsync(*m_pendingVsync);
+        m_pendingVsync.reset();
+    }
 }
 
 void OpenGLDevice::release() {
-    if (--m_contextDepth == 0) m_context->releaseCurrent();
+    if (--m_contextDepth == 0) {
+        if (m_usingShared) {
+            m_uploadFences.push_back(m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
+            m_gl.Flush();
+            m_shared->releaseCurrent();
+            m_usingShared = false;
+        } else if (!recordingHere()) {
+            m_context->releaseCurrent();
+        }
+    }
     m_mutex.unlock();
 }
 

@@ -250,6 +250,8 @@ if(STRATUS_BUILD_EXAMPLES)
                        test_triangle.vert.spv)
     stratus_add_shader(texture_test examples/triangle/triangle.hlsl ps_6_0 psMain
                        test_triangle.frag.spv)
+    stratus_add_shader(texture_test tests/cube.hlsl vs_6_0 vsMain test_cube.vert.spv)
+    stratus_add_shader(texture_test tests/cube.hlsl ps_6_0 psMain test_cube.frag.spv)
     stratus_add_shader(texture_test tests/sample.hlsl vs_6_0 vsMain test_sample.vert.spv)
     stratus_add_shader(texture_test tests/sample.hlsl ps_6_0 psMain test_sample.frag.spv)
 

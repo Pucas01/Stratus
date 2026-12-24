@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 namespace stratus::platform {
 
 struct GlContextDesc {
@@ -12,6 +14,7 @@ class IGlContext {
 public:
     virtual ~IGlContext() = default;
 
+    virtual std::unique_ptr<IGlContext> createShared() = 0;
     virtual bool makeCurrent() = 0;
     virtual void releaseCurrent() = 0;
     virtual void* procAddress(const char* name) const = 0;

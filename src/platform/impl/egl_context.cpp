@@ -33,6 +33,7 @@ public:
     bool init(const NativeWindow& window, uint32_t width, uint32_t height,
               const GlContextDesc& desc);
 
+    std::unique_ptr<IGlContext> createShared() override;
     bool makeCurrent() override;
     void releaseCurrent() override;
     void* procAddress(const char* name) const override;
@@ -50,6 +51,9 @@ private:
     EGLSurface m_surface = EGL_NO_SURFACE;
     EGLContext m_context = EGL_NO_CONTEXT;
     EGLenum m_api = EGL_OPENGL_API;
+    EGLConfig m_config = nullptr;
+    std::vector<EGLint> m_attributes;
+    bool m_shared = false;
 #if !defined(__ANDROID__)
     wl_egl_window* m_waylandWindow = nullptr;
 #endif
@@ -172,6 +176,8 @@ bool EglContext::init(const NativeWindow& window, uint32_t width, uint32_t heigh
         attributes.push_back(EGL_TRUE);
     }
     attributes.push_back(EGL_NONE);
+    m_config = config;
+    m_attributes = attributes;
 
     m_context = eglCreateContext(m_display, config, EGL_NO_CONTEXT, attributes.data());
     if (m_context == EGL_NO_CONTEXT) return fail("eglCreateContext");
@@ -180,8 +186,32 @@ bool EglContext::init(const NativeWindow& window, uint32_t width, uint32_t heigh
     return true;
 }
 
+std::unique_ptr<IGlContext> EglContext::createShared() {
+    auto shared = std::make_unique<EglContext>();
+    shared->m_shared = true;
+    shared->m_display = m_display;
+    shared->m_api = m_api;
+
+    const char* extensions = eglQueryString(m_display, EGL_EXTENSIONS);
+    if (!extensions || !std::strstr(extensions, "EGL_KHR_surfaceless_context")) {
+        const std::array<EGLint, 5> size{EGL_WIDTH, kHeadlessSize, EGL_HEIGHT, kHeadlessSize,
+                                         EGL_NONE};
+        shared->m_surface = eglCreatePbufferSurface(m_display, m_config, size.data());
+        if (shared->m_surface == EGL_NO_SURFACE) return nullptr;
+    }
+    if (!eglBindAPI(m_api)) return nullptr;
+    shared->m_context = eglCreateContext(m_display, m_config, m_context, m_attributes.data());
+    if (shared->m_context == EGL_NO_CONTEXT) return nullptr;
+    return shared;
+}
+
 EglContext::~EglContext() {
     if (m_display == EGL_NO_DISPLAY) return;
+    if (m_shared) {
+        if (m_context != EGL_NO_CONTEXT) eglDestroyContext(m_display, m_context);
+        if (m_surface != EGL_NO_SURFACE) eglDestroySurface(m_display, m_surface);
+        return;
+    }
     eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (m_context != EGL_NO_CONTEXT) eglDestroyContext(m_display, m_context);
     if (m_surface != EGL_NO_SURFACE) eglDestroySurface(m_display, m_surface);

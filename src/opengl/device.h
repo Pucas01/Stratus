@@ -9,11 +9,13 @@
 #include "vertex_layout.h"
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -190,7 +192,9 @@ private:
 
     void acquire();
     void release();
-    void retire(std::function<void()> destroyLater);
+    bool recordingHere() const;
+    void applyPending();
+    bool attachFramebuffer(Texture& texture);
 
     bool init(const DeviceDesc& desc);
     bool createDefaultResources();
@@ -219,10 +223,18 @@ private:
     bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
 
     std::recursive_mutex m_mutex;
-    std::mutex m_retiredMutex;
-    std::vector<std::function<void()>> m_retired;
+    std::condition_variable_any m_frameEnded;
     uint32_t m_contextDepth = 0;
     std::unique_ptr<platform::IGlContext> m_context;
+    std::unique_ptr<platform::IGlContext> m_shared;
+    std::thread::id m_recorder;
+    bool m_usingShared = false;
+    std::vector<GLsync> m_uploadFences;
+    std::vector<uint32_t> m_pendingFramebuffers;
+    std::vector<GLuint> m_deadFramebuffers;
+    std::optional<bool> m_pendingVsync;
+    uint32_t m_nextWidth = 0;
+    uint32_t m_nextHeight = 0;
     Functions m_gl;
     bool m_es = false;
     bool m_headless = false;
@@ -274,6 +286,7 @@ private:
     size_t m_maxUniformRange = 0;
     TextureHandle m_defaultTexture;
     TextureHandle m_defaultTextureArray;
+    TextureHandle m_defaultTextureCube;
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
     BufferHandle m_defaultUniform;

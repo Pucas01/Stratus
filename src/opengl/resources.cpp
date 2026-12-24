@@ -139,14 +139,21 @@ bool OpenGLDevice::createDefaultResources() {
     m_defaultTexture = createTexture({.width = 1, .height = 1, .data = white});
     m_defaultTextureArray = createTexture(
         {.type = TextureType::Texture2DArray, .width = 1, .height = 1, .data = white});
+    const std::array<uint32_t, 6> faces{kOpaqueWhite, kOpaqueWhite, kOpaqueWhite,
+                                        kOpaqueWhite, kOpaqueWhite, kOpaqueWhite};
+    m_defaultTextureCube = createTexture({.type = TextureType::Cube,
+                                          .width = 1,
+                                          .height = 1,
+                                          .layers = 6,
+                                          .data = std::as_bytes(std::span(faces))});
     m_defaultSampler = createSampler({});
     m_nearestSampler = createSampler(
         {.minFilter = Filter::Nearest, .magFilter = Filter::Nearest, .mipFilter = Filter::Nearest});
     m_defaultBuffer = createBuffer({kDefaultBytes});
     const std::vector<std::byte> zeros(kMaxUniformBytes);
     m_defaultUniform = createBuffer({zeros, BufferUsage::Uniform});
-    return m_defaultTexture && m_defaultTextureArray && m_defaultSampler && m_nearestSampler &&
-           m_defaultBuffer && m_defaultUniform;
+    return m_defaultTexture && m_defaultTextureArray && m_defaultTextureCube && m_defaultSampler &&
+           m_nearestSampler && m_defaultBuffer && m_defaultUniform;
 }
 
 BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const void* data,
@@ -248,10 +255,10 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const auto width = static_cast<GLsizei>(desc.width);
     const auto height = static_cast<GLsizei>(desc.height);
 
-    Texture texture{0,           static_cast<GLenum>(array ? GL_TEXTURE_2D_ARRAY : GL_TEXTURE_2D),
-                    0,           desc.width,
-                    desc.height, false,
-                    shape};
+    const GLenum target = desc.type == TextureType::Cube ? GL_TEXTURE_CUBE_MAP
+                          : array                        ? GL_TEXTURE_2D_ARRAY
+                                                         : GL_TEXTURE_2D;
+    Texture texture{0, target, 0, desc.width, desc.height, false, shape};
     m_gl.GenTextures(1, &texture.name);
     m_gl.BindTexture(texture.target, texture.name);
     if (array)
@@ -288,22 +295,35 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     }
     if (desc.generateMipmaps) m_gl.GenerateMipmap(texture.target);
 
-    if (desc.renderTarget) {
-        m_gl.GenFramebuffers(1, &texture.framebuffer);
-        m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
-        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture.name,
-                                  0);
-        if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            logging::error("gl", "render target is incomplete");
-            m_gl.DeleteFramebuffers(1, &texture.framebuffer);
-            m_gl.DeleteTextures(1, &texture.name);
-            return {};
-        }
+    if (desc.renderTarget && !m_usingShared && !attachFramebuffer(texture)) {
+        m_gl.DeleteTextures(1, &texture.name);
+        return {};
     }
 
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
+    if (desc.renderTarget && m_usingShared) m_pendingFramebuffers.push_back(id);
     return {id};
+}
+
+bool OpenGLDevice::attachFramebuffer(Texture& texture) {
+    m_gl.GenFramebuffers(1, &texture.framebuffer);
+    m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
+    m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture.target, texture.name,
+                              0);
+    if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        logging::error("gl", "render target is incomplete");
+        m_gl.DeleteFramebuffers(1, &texture.framebuffer);
+        texture.framebuffer = 0;
+        return false;
+    }
+    if (texture.shape.samples > 1) {
+        constexpr std::array<GLfloat, 4> kClear{};
+        m_gl.Disable(GL_SCISSOR_TEST);
+        m_gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        m_gl.ClearBufferfv(GL_COLOR, 0, kClear.data());
+    }
+    return true;
 }
 
 TextureHandle OpenGLDevice::createMultisampled(const TextureShape& shape) {
@@ -323,25 +343,14 @@ TextureHandle OpenGLDevice::createMultisampled(const TextureShape& shape) {
     m_gl.TexStorage2DMultisample(texture.target, samples, internal,
                                  static_cast<GLsizei>(shape.width),
                                  static_cast<GLsizei>(shape.height), GL_TRUE);
-    if (!texture.depth) {
-        m_gl.GenFramebuffers(1, &texture.framebuffer);
-        m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
-        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture.target,
-                                  texture.name, 0);
-        if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            logging::error("gl", "render target is incomplete");
-            m_gl.DeleteFramebuffers(1, &texture.framebuffer);
-            m_gl.DeleteTextures(1, &texture.name);
-            return {};
-        }
-        constexpr std::array<GLfloat, 4> kClear{};
-        m_gl.Disable(GL_SCISSOR_TEST);
-        m_gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        m_gl.ClearBufferfv(GL_COLOR, 0, kClear.data());
+    if (!texture.depth && !m_usingShared && !attachFramebuffer(texture)) {
+        m_gl.DeleteTextures(1, &texture.name);
+        return {};
     }
 
     const uint32_t id = m_nextId++;
     m_textures.emplace(id, texture);
+    if (!texture.depth && m_usingShared) m_pendingFramebuffers.push_back(id);
     return {id};
 }
 
@@ -483,11 +492,6 @@ void OpenGLDevice::deleteReadback(const Readback& readback) {
 }
 
 void OpenGLDevice::destroy(ReadbackHandle readback) {
-    const std::unique_lock lock(m_mutex, std::try_to_lock);
-    if (!lock) {
-        retire([this, readback] { destroy(readback); });
-        return;
-    }
     const Scope scope(*this);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end()) return;
@@ -507,6 +511,9 @@ void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& regi
     const auto size = static_cast<GLsizei>(data.size());
     const bool array = texture.target == GL_TEXTURE_2D_ARRAY;
     const bool compressed = isCompressed(texture.shape.format);
+    const GLenum target = texture.target == GL_TEXTURE_CUBE_MAP
+                              ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + region.layer
+                              : texture.target;
 
     if (array && compressed)
         m_gl.CompressedTexSubImage3D(texture.target, level, x, y, layer, width, height, 1,
@@ -515,10 +522,10 @@ void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& regi
         m_gl.TexSubImage3D(texture.target, level, x, y, layer, width, height, 1, format.layout,
                            format.type, data.data());
     else if (compressed)
-        m_gl.CompressedTexSubImage2D(texture.target, level, x, y, width, height, format.internal,
+        m_gl.CompressedTexSubImage2D(target, level, x, y, width, height, format.internal,
                                      size, data.data());
     else
-        m_gl.TexSubImage2D(texture.target, level, x, y, width, height, format.layout, format.type,
+        m_gl.TexSubImage2D(target, level, x, y, width, height, format.layout, format.type,
                            data.data());
 }
 
@@ -699,11 +706,6 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 }
 
 void OpenGLDevice::destroy(BufferHandle buffer) {
-    const std::unique_lock lock(m_mutex, std::try_to_lock);
-    if (!lock) {
-        retire([this, buffer] { destroy(buffer); });
-        return;
-    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_buffers.find(buffer.id);
@@ -713,27 +715,20 @@ void OpenGLDevice::destroy(BufferHandle buffer) {
 }
 
 void OpenGLDevice::destroy(TextureHandle texture) {
-    const std::unique_lock lock(m_mutex, std::try_to_lock);
-    if (!lock) {
-        retire([this, texture] { destroy(texture); });
-        return;
-    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_textures.find(texture.id);
     if (found == m_textures.end()) return;
-    m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
+    if (m_usingShared && found->second.framebuffer)
+        m_deadFramebuffers.push_back(found->second.framebuffer);
+    else
+        m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
     m_gl.DeleteTextures(1, &found->second.name);
     m_gl.DeleteTextures(1, &found->second.resolved);
     m_textures.erase(found);
 }
 
 void OpenGLDevice::destroy(SamplerHandle sampler) {
-    const std::unique_lock lock(m_mutex, std::try_to_lock);
-    if (!lock) {
-        retire([this, sampler] { destroy(sampler); });
-        return;
-    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_samplers.find(sampler.id);
@@ -743,11 +738,6 @@ void OpenGLDevice::destroy(SamplerHandle sampler) {
 }
 
 void OpenGLDevice::destroy(ShaderHandle shader) {
-    const std::unique_lock lock(m_mutex, std::try_to_lock);
-    if (!lock) {
-        retire([this, shader] { destroy(shader); });
-        return;
-    }
     const Scope scope(*this);
     auto found = m_shaders.find(shader.id);
     if (found == m_shaders.end()) return;
@@ -756,11 +746,6 @@ void OpenGLDevice::destroy(ShaderHandle shader) {
 }
 
 void OpenGLDevice::destroy(PipelineHandle pipeline) {
-    const std::unique_lock lock(m_mutex, std::try_to_lock);
-    if (!lock) {
-        retire([this, pipeline] { destroy(pipeline); });
-        return;
-    }
     const Scope scope(*this);
     m_applied = {};
     auto found = m_pipelines.find(pipeline.id);

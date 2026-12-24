@@ -50,6 +50,8 @@ struct NativeWindow {
 enum class TextureType {
     Texture2D,
     Texture2DArray,
+    /// Six square layers, in the order +X, -X, +Y, -Y, +Z, -Z. Sampled only.
+    Cube,
 };
 
 /// @brief Pixel format of a texture. Check Device::supportsFormat for compressed formats.
@@ -341,7 +343,7 @@ struct TextureDesc {
     TextureFormat format = TextureFormat::RGBA8;
     uint32_t width = 0;
     uint32_t height = 0;
-    /// Layer count. Above one needs TextureType::Texture2DArray.
+    /// Layer count. Above one needs TextureType::Texture2DArray. A cube map takes six.
     uint32_t layers = 1;
     /// Required to draw into the texture or read it back. Color targets have one mip level.
     bool renderTarget = false;

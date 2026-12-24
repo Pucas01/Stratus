@@ -147,14 +147,16 @@ TextureHandle MetalDevice::createTexture(const TextureDesc& desc) {
 
     const bool array = desc.type == TextureType::Texture2DArray;
     const auto info = own(MTL::TextureDescriptor::alloc()->init());
+    const bool cube = desc.type == TextureType::Cube;
     info->setTextureType(shape.samples > 1 ? MTL::TextureType2DMultisample
+                         : cube            ? MTL::TextureTypeCube
                          : array           ? MTL::TextureType2DArray
                                            : MTL::TextureType2D);
     info->setSampleCount(shape.samples);
     info->setPixelFormat(pixelFormat(shape.format));
     info->setWidth(shape.width);
     info->setHeight(shape.height);
-    info->setArrayLength(shape.layers);
+    info->setArrayLength(cube ? 1 : shape.layers);
     info->setMipmapLevelCount(shape.levels);
     info->setStorageMode(MTL::StorageModePrivate);
     MTL::TextureUsage usage = MTL::TextureUsageShaderRead;

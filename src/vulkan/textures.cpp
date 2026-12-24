@@ -540,6 +540,7 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     imageInfo.extent = {desc.width, desc.height, 1};
     imageInfo.mipLevels = shape.levels;
     imageInfo.arrayLayers = desc.layers;
+    if (desc.type == TextureType::Cube) imageInfo.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
     imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -585,7 +586,9 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
         VkImageViewCreateInfo viewInfo{};
         viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         viewInfo.image = texture.image;
-        viewInfo.viewType = array ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.viewType = desc.type == TextureType::Cube ? VK_IMAGE_VIEW_TYPE_CUBE
+                            : array                        ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                                           : VK_IMAGE_VIEW_TYPE_2D;
         viewInfo.format = imageInfo.format;
         viewInfo.components = {componentSwizzle(desc.swizzle.r), componentSwizzle(desc.swizzle.g),
                                componentSwizzle(desc.swizzle.b), componentSwizzle(desc.swizzle.a)};

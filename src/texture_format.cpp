@@ -186,9 +186,14 @@ bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const Texture
 
 bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape) {
     const bool array = desc.type == TextureType::Texture2DArray;
+    const bool cube = desc.type == TextureType::Cube;
     const bool depth = isDepth(desc.format);
-    if (desc.width == 0 || desc.height == 0 || desc.layers == 0 || (!array && desc.layers != 1) ||
-        (desc.renderTarget && array)) {
+    if (cube && (desc.layers != 6 || desc.width != desc.height || desc.renderTarget)) {
+        logging::error(tag, "a cube map has six square layers and cannot be a render target");
+        return false;
+    }
+    if (desc.width == 0 || desc.height == 0 || desc.layers == 0 ||
+        (!array && !cube && desc.layers != 1) || (desc.renderTarget && array)) {
         logging::error(tag, "texture size, type and layers do not match");
         return false;
     }

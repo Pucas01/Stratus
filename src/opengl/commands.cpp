@@ -25,9 +25,8 @@ GLenum drawMode(PrimitiveTopology topology) {
 void OpenGLDevice::resize(uint32_t width, uint32_t height) {
     const std::lock_guard lock(m_mutex);
     if (m_headless) return;
-    m_width = width;
-    m_height = height;
-    m_backbufferDirty = true;
+    m_nextWidth = width;
+    m_nextHeight = height;
 }
 
 bool OpenGLDevice::resizeBackbuffer() {
@@ -55,6 +54,11 @@ CommandList* OpenGLDevice::beginFrame() {
         release();
         return nullptr;
     }
+    if (!m_headless && (m_width != m_nextWidth || m_height != m_nextHeight)) {
+        m_width = m_nextWidth;
+        m_height = m_nextHeight;
+        m_backbufferDirty = true;
+    }
     if (!m_headless &&
         (m_width == 0 || m_height == 0 || (m_backbufferDirty && !resizeBackbuffer()))) {
         release();
@@ -70,6 +74,7 @@ CommandList* OpenGLDevice::beginFrame() {
     }
 
     m_recording = true;
+    m_recorder = std::this_thread::get_id();
     ++m_frameSerial;
     m_target = 0;
     m_depthTarget = 0;
@@ -83,6 +88,7 @@ CommandList* OpenGLDevice::beginFrame() {
     m_transient[m_frameIndex].reset();
     m_vertexBindings.fill({});
     m_indexBinding = {};
+    release();
     return this;
 }
 
@@ -386,8 +392,9 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
         auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
         if (texture == m_textures.end() || isTarget(texture->first) ||
             texture->first == m_depthTarget || texture->second.shape.samples != 1)
-            texture =
-                m_textures.find(binding.array ? m_defaultTextureArray.id : m_defaultTexture.id);
+            texture = m_textures.find(binding.cube    ? m_defaultTextureCube.id
+                                      : binding.array ? m_defaultTextureArray.id
+                                                      : m_defaultTexture.id);
         auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
         if (sampler == m_samplers.end()) sampler = m_samplers.find(m_defaultSampler.id);
         if (texture->second.depth || (m_es && texture->second.shape.format == TextureFormat::R32F))
@@ -445,7 +452,10 @@ void OpenGLDevice::bindBuffers() {
 
 void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const Scope scope(*this);
-    if (slot >= kMaxVertexBuffers) return;
+    if (slot >= kMaxVertexBuffers) {
+        logging::error("gl", "vertex buffer slot is out of range");
+        return;
+    }
     const auto found = m_buffers.find(buffer.id);
     if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
         logging::error("gl", "that buffer is not a vertex buffer");
@@ -581,7 +591,7 @@ void OpenGLDevice::endFrame() {
     if (m_headless) {
         m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         m_gl.Flush();
-        release();
+        m_frameEnded.notify_all();
         return;
     }
     const auto width = static_cast<GLint>(m_width);
@@ -592,7 +602,11 @@ void OpenGLDevice::endFrame() {
     m_gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     m_context->swapBuffers();
-    release();
+    if (m_pendingVsync) {
+        m_context->setVsync(*m_pendingVsync);
+        m_pendingVsync.reset();
+    }
+    m_frameEnded.notify_all();
 }
 
 } // namespace stratus::opengl

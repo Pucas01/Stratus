@@ -38,6 +38,7 @@
     X(PFNGLCOLORMASKIPROC, ColorMaski)                                                             \
     X(PFNGLCOMPILESHADERPROC, CompileShader)                                                       \
     X(PFNGLCLIENTWAITSYNCPROC, ClientWaitSync)                                                     \
+    X(PFNGLWAITSYNCPROC, WaitSync)                                                                 \
     X(PFNGLDELETESYNCPROC, DeleteSync)                                                             \
     X(PFNGLFENCESYNCPROC, FenceSync)                                                               \
     X(PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC, CompressedTexSubImage2D)                                   \

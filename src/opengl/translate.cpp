@@ -63,6 +63,7 @@ bool combineSamplers(spirv_cross::CompilerGLSL& compiler, std::vector<SamplerBin
             return false;
         const auto& type = compiler.get_type_from_variable(combined.image_id);
         binding.array = type.image.arrayed;
+        binding.cube = type.image.dim == spv::DimCube;
         binding.name = "stratusTexture" + std::to_string(binding.textureSlot) + "Sampler" +
                        std::to_string(binding.samplerSlot);
         compiler.set_name(combined.combined_id, binding.name);

@@ -35,6 +35,7 @@ public:
 
     bool init(const NativeWindow& window, const GlContextDesc& desc);
 
+    std::unique_ptr<IGlContext> createShared() override;
     bool makeCurrent() override;
     void releaseCurrent() override;
     void* procAddress(const char* name) const override;
@@ -51,6 +52,9 @@ private:
     HDC m_deviceContext = nullptr;
     HGLRC m_context = nullptr;
     HMODULE m_library = nullptr;
+    PFNWGLCREATECONTEXTATTRIBSARBPROC m_createAttribs = nullptr;
+    std::array<int, 9> m_attributes{};
+    bool m_shared = false;
 };
 
 bool WglContext::setPixelFormat() {
@@ -89,6 +93,8 @@ bool WglContext::createContext(const GlContextDesc& desc) {
                                             desc.debug ? WGL_CONTEXT_DEBUG_BIT_ARB : 0,
                                             0};
         m_context = createAttribs(m_deviceContext, nullptr, attributes.data());
+        m_createAttribs = createAttribs;
+        m_attributes = attributes;
     }
 
     wglMakeCurrent(nullptr, nullptr);
@@ -113,7 +119,21 @@ bool WglContext::init(const NativeWindow& window, const GlContextDesc& desc) {
     return true;
 }
 
+std::unique_ptr<IGlContext> WglContext::createShared() {
+    auto shared = std::make_unique<WglContext>();
+    shared->m_shared = true;
+    shared->m_deviceContext = m_deviceContext;
+    shared->m_library = m_library;
+    shared->m_context = m_createAttribs(m_deviceContext, m_context, m_attributes.data());
+    if (!shared->m_context) return nullptr;
+    return shared;
+}
+
 WglContext::~WglContext() {
+    if (m_shared) {
+        if (m_context) wglDeleteContext(m_context);
+        return;
+    }
     if (m_context) {
         wglMakeCurrent(nullptr, nullptr);
         wglDeleteContext(m_context);
