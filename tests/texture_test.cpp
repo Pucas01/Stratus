@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <span>
 #include <string>
@@ -657,6 +658,27 @@ void testDepthBias(Context& context) {
     context.device.destroy(depth);
 }
 
+void testStageLinking(Context& context) {
+    const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
+                                            "test_link.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(context.device, stratus::ShaderStage::Fragment,
+                                              "test_link.frag.spv", "psMain");
+    const auto pipeline = context.device.createPipeline(
+        {.vertex = vertex, .fragment = fragment, .colorFormat = stratus::TextureFormat::RGBA8});
+    context.device.destroy(vertex);
+    context.device.destroy(fragment);
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+    commands->beginRenderPass({.target = context.target});
+    commands->setPipeline(pipeline);
+    commands->draw(3);
+    commands->endRenderPass();
+    context.device.endFrame();
+    context.expect(matches(pixelAt(readTarget(context), kHalf, kHalf), kGreen),
+                   "a skipped varying moved the ones after it");
+    context.device.destroy(pipeline);
+}
+
 void testFloatDepth(Context& context) {
     const auto depth = context.device.createTexture({.format = stratus::TextureFormat::Depth32F,
                                                      .width = kSize,
@@ -1229,6 +1251,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testMultisample(context);
     testFloatDepth(context);
     testDepthBias(context);
+    testStageLinking(context);
     testSwizzle(context);
     testBlit(context);
     testReadback(context);
@@ -1239,6 +1262,44 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     device->waitIdle();
     return context.passed;
 }
+
+#if defined(STRATUS_HAS_D3D12)
+std::vector<std::pair<std::filesystem::path, uintmax_t>>
+buildCached(const std::filesystem::path& directory) {
+    const std::u8string text = directory.u8string();
+    const auto device = stratus::createDevice(
+        {.backend = stratus::Backend::D3D12,
+         .cacheDirectory = reinterpret_cast<const char*>(text.c_str())});
+    if (!device) return {};
+    const auto vertex = testing::loadShader(*device, stratus::ShaderStage::Vertex,
+                                            "test_link.vert.spv", "vsMain");
+    const auto fragment = testing::loadShader(*device, stratus::ShaderStage::Fragment,
+                                              "test_link.frag.spv", "psMain");
+    if (!device->createPipeline({.vertex = vertex,
+                                 .fragment = fragment,
+                                 .colorFormat = stratus::TextureFormat::RGBA8}))
+        return {};
+    std::vector<std::pair<std::filesystem::path, uintmax_t>> files;
+    for (const auto& entry : std::filesystem::directory_iterator(directory))
+        files.emplace_back(entry.path(), entry.file_size());
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+bool testShaderCache() {
+    const auto directory = std::filesystem::temp_directory_path() / "stratus_cache_test";
+    std::filesystem::remove_all(directory);
+    const auto first = buildCached(directory);
+    bool passed = !first.empty();
+    if (passed) {
+        std::filesystem::resize_file(first.front().first, first.front().second / 2);
+        passed = buildCached(directory) == first;
+    }
+    std::filesystem::remove_all(directory);
+    if (!passed) stratus::logging::error("test", "d3d12: the shader cache was not reused or rebuilt");
+    return passed;
+}
+#endif
 
 struct Case {
     stratus::Backend backend;
@@ -1256,6 +1317,9 @@ const std::vector<Case> kCases{
 #if !defined(_WIN32)
     {stratus::Backend::OpenGLES, "opengles"},
 #endif
+#endif
+#if defined(STRATUS_HAS_D3D12)
+    {stratus::Backend::D3D12, "d3d12"},
 #endif
 };
 
@@ -1279,7 +1343,10 @@ int main(int argc, char** argv) {
     for (const Case& test : kCases) {
         if (!only.empty() && only != test.name) continue;
         matched = true;
-        const bool ok = runBackend(test.backend, test.name, validation);
+        bool ok = runBackend(test.backend, test.name, validation);
+#if defined(STRATUS_HAS_D3D12)
+        if (test.backend == stratus::Backend::D3D12) ok &= testShaderCache();
+#endif
         stratus::logging::info("test", "%s: %s", test.name, ok ? "passed" : "failed");
         passed &= ok;
     }

@@ -13,8 +13,13 @@ option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
 
 option(STRATUS_SLANG "Compile shader source at runtime with Slang" ON)
 
+option(STRATUS_D3D12 "Build the Direct3D 12 backend on Windows" ON)
+
 if(APPLE)
     set(STRATUS_OPENGL OFF)
+endif()
+if(NOT WIN32)
+    set(STRATUS_D3D12 OFF)
 endif()
 
 find_package(Threads REQUIRED)
@@ -59,10 +64,11 @@ else()
     FetchContent_MakeAvailable(vk-bootstrap VulkanMemoryAllocator)
 endif()
 
-if((STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl) OR (APPLE AND NOT TARGET spirv-cross-msl))
+if((STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl) OR (APPLE AND NOT TARGET spirv-cross-msl)
+   OR (STRATUS_D3D12 AND NOT TARGET spirv-cross-hlsl))
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_HLSL ${STRATUS_D3D12} CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_MSL ${APPLE} CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
@@ -162,6 +168,21 @@ if(STRATUS_OPENGL)
     endif()
 endif()
 
+if(STRATUS_D3D12)
+    target_sources(stratus PRIVATE
+        src/d3d12/cache.cpp
+        src/d3d12/commands.cpp
+        src/d3d12/descriptors.cpp
+        src/d3d12/device.cpp
+        src/d3d12/link.cpp
+        src/d3d12/lower.cpp
+        src/d3d12/resources.cpp
+        src/d3d12/textures.cpp
+        src/d3d12/translate.cpp)
+    target_compile_definitions(stratus PRIVATE STRATUS_HAS_D3D12)
+    target_link_libraries(stratus PRIVATE spirv-cross-hlsl d3d12 dxgi d3dcompiler dxguid)
+endif()
+
 if(STRATUS_PLATFORM STREQUAL android)
     target_link_libraries(stratus PRIVATE log)
 endif()
@@ -225,6 +246,9 @@ if(STRATUS_BUILD_EXAMPLES)
     if(STRATUS_OPENGL)
         target_compile_definitions(render_test PRIVATE STRATUS_HAS_OPENGL)
     endif()
+    if(STRATUS_D3D12)
+        target_compile_definitions(render_test PRIVATE STRATUS_HAS_D3D12)
+    endif()
     foreach(shader triangle miku)
         set(source examples/${shader}/${shader}.hlsl)
         stratus_add_shader(render_test ${source} vs_6_0 vsMain test_${shader}.vert.spv)
@@ -246,10 +270,15 @@ if(STRATUS_BUILD_EXAMPLES)
     if(STRATUS_OPENGL)
         target_compile_definitions(texture_test PRIVATE STRATUS_HAS_OPENGL)
     endif()
+    if(STRATUS_D3D12)
+        target_compile_definitions(texture_test PRIVATE STRATUS_HAS_D3D12)
+    endif()
     stratus_add_shader(texture_test examples/triangle/triangle.hlsl vs_6_0 vsMain
                        test_triangle.vert.spv)
     stratus_add_shader(texture_test examples/triangle/triangle.hlsl ps_6_0 psMain
                        test_triangle.frag.spv)
+    stratus_add_shader(texture_test tests/link.hlsl vs_6_0 vsMain test_link.vert.spv)
+    stratus_add_shader(texture_test tests/link.hlsl ps_6_0 psMain test_link.frag.spv)
     stratus_add_shader(texture_test tests/cube.hlsl vs_6_0 vsMain test_cube.vert.spv)
     stratus_add_shader(texture_test tests/cube.hlsl ps_6_0 psMain test_cube.frag.spv)
     stratus_add_shader(texture_test tests/sample.hlsl vs_6_0 vsMain test_sample.vert.spv)
@@ -279,6 +308,9 @@ if(STRATUS_BUILD_EXAMPLES)
         if(STRATUS_OPENGL)
             target_compile_definitions(imgui_test PRIVATE STRATUS_HAS_OPENGL)
         endif()
+        if(STRATUS_D3D12)
+            target_compile_definitions(imgui_test PRIVATE STRATUS_HAS_D3D12)
+        endif()
     endif()
 
     if(APPLE)
@@ -291,6 +323,9 @@ if(STRATUS_BUILD_EXAMPLES)
         if(NOT STRATUS_PLATFORM STREQUAL windows)
             list(APPEND test_backends opengles)
         endif()
+    endif()
+    if(STRATUS_D3D12)
+        list(APPEND test_backends d3d12)
     endif()
     foreach(backend ${test_backends})
         add_test(NAME render.${backend} COMMAND render_test ${backend})

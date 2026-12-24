@@ -1,0 +1,299 @@
+#pragma once
+
+#include "d3d12/descriptors.h"
+#include "stratus/stratus.h"
+#include "texture_format.h"
+#include "transient_pool.h"
+
+#include <filesystem>
+#include <dxgi1_6.h>
+
+#include <array>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace stratus::d3d12 {
+
+inline constexpr uint32_t kFramesInFlight = 2;
+inline constexpr uint32_t kSwapBuffers = 3;
+inline constexpr DXGI_FORMAT kWindowFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+inline constexpr D3D12_RESOURCE_STATES kSampled =
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+inline constexpr UINT kTextureTableRoot = 0;
+inline constexpr UINT kSamplerTableRoot = 1;
+inline constexpr UINT kUniformRoot = 2;
+inline constexpr UINT kStorageRoot = kUniformRoot + kMaxUniformSlots;
+inline constexpr UINT kConstantRoot = kStorageRoot + kMaxBufferSlots;
+inline constexpr UINT kVertexInfoRoot = kConstantRoot + 1;
+inline constexpr UINT kRootCount = kVertexInfoRoot + 1;
+
+bool check(HRESULT result, const char* what);
+void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
+                D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after,
+                UINT subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES);
+DXGI_FORMAT viewFormat(TextureFormat format);
+
+struct Buffer {
+    ComPtr<ID3D12Resource> resource;
+    std::byte* mapped = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS address = 0;
+    BufferUsage usage = BufferUsage::Storage;
+    size_t size = 0;
+    bool transient = false;
+};
+
+struct Texture {
+    ComPtr<ID3D12Resource> resource;
+    ComPtr<ID3D12Resource> resolved;
+    TextureShape shape;
+    TextureType type = TextureType::Texture2D;
+    UINT mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    D3D12_CPU_DESCRIPTOR_HANDLE srv{};
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
+    D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+    bool renderTarget = false;
+    bool depth = false;
+};
+
+struct Shader {
+    ComPtr<ID3DBlob> code;
+    std::string source;
+    std::map<std::string, ComPtr<ID3DBlob>> linked;
+    ShaderStage stage = ShaderStage::Vertex;
+};
+
+struct Pipeline {
+    ComPtr<ID3D12PipelineState> state;
+    PassLayout layout;
+    std::array<uint32_t, kMaxVertexBuffers> strides{};
+    uint32_t vertexSlots = 0;
+    D3D12_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+};
+
+struct ReadbackRegion {
+    size_t offset = 0;
+    size_t rowPitch = 0;
+    size_t rowBytes = 0;
+    uint32_t rows = 0;
+};
+
+struct Readback {
+    ComPtr<ID3D12Resource> buffer;
+    std::vector<ReadbackRegion> regions;
+    size_t size = 0;
+    uint64_t frame = 0;
+};
+
+struct Frame {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    uint64_t value = 0;
+    TransientPool transient;
+    TransientPool staging;
+    GpuDescriptors views;
+    GpuDescriptors samplers;
+    std::map<std::array<uint32_t, kMaxSamplerSlots>, D3D12_GPU_DESCRIPTOR_HANDLE> samplerTables;
+    size_t samplerPage = 0;
+};
+
+struct Submission {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    std::vector<ComPtr<IUnknown>> keep;
+    std::unique_ptr<GpuDescriptors> views;
+    uint64_t value = 0;
+};
+
+struct BlitSource {
+    ID3D12Resource* resource = nullptr;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    UINT mapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    UINT level = 0;
+    UINT layer = 0;
+};
+
+class D3D12Device final : public Device, public CommandList {
+public:
+    static std::unique_ptr<Device> create(const DeviceDesc& desc);
+    ~D3D12Device() override;
+
+    BufferHandle createBuffer(const BufferDesc& desc) override;
+    bool updateBuffer(BufferHandle buffer, uint32_t offset,
+                      std::span<const std::byte> data) override;
+    TextureHandle createTexture(const TextureDesc& desc) override;
+    SamplerHandle createSampler(const SamplerDesc& desc) override;
+    ShaderHandle createShader(const ShaderDesc& desc) override;
+    PipelineHandle createPipeline(const PipelineDesc& desc) override;
+    void destroy(BufferHandle buffer) override;
+    void destroy(TextureHandle texture) override;
+    void destroy(SamplerHandle sampler) override;
+    void destroy(ShaderHandle shader) override;
+    void destroy(PipelineHandle pipeline) override;
+    void destroy(ReadbackHandle readback) override;
+    bool supportsFormat(TextureFormat format) const override;
+    bool supportsWireframe() const override { return true; }
+    bool supportsDepthClamp() const override { return true; }
+    uint32_t maxSamples() const override;
+    void resize(uint32_t width, uint32_t height) override;
+    void setVsync(bool vsync) override;
+    CommandList* beginFrame() override;
+    void endFrame() override;
+    bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
+    ReadbackStatus collectReadback(ReadbackHandle readback,
+                                   std::span<std::byte> pixels) override;
+    void waitIdle() override;
+    const char* adapterName() const override { return m_adapterName.c_str(); }
+
+    void beginRenderPass(const RenderPassDesc& desc) override;
+    void endRenderPass() override;
+    void setPipeline(PipelineHandle pipeline) override;
+    void setTexture(uint32_t slot, TextureHandle texture) override;
+    void setSampler(uint32_t slot, SamplerHandle sampler) override;
+    void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
+    void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
+    void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
+    void setConstants(std::span<const std::byte> data) override;
+    void setStencilReference(uint8_t reference) override;
+    bool updateTexture(TextureHandle texture, const TextureRegion& region,
+                       std::span<const std::byte> data) override;
+    bool generateMipmaps(TextureHandle texture) override;
+    bool blit(const BlitDesc& desc) override;
+    ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
+    void setViewport(const Viewport& viewport) override;
+    void setScissor(const Rect& scissor) override;
+    void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
+              uint32_t firstInstance) override;
+    void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
+                     int32_t vertexOffset, uint32_t firstInstance) override;
+
+private:
+    D3D12Device() = default;
+
+    bool init(const DeviceDesc& desc);
+    bool createRootSignatures();
+    bool createSwapchain(void* window);
+    bool acquireBackBuffers();
+    bool createDefaultResources();
+    void reportMessages() const;
+    void retire(IUnknown* object);
+    void collectGarbage();
+    void waitFor(ID3D12Fence* fence, uint64_t value) const;
+
+    ComPtr<ID3D12Resource> allocate(D3D12_HEAP_TYPE heap, size_t size,
+                                    D3D12_RESOURCE_STATES state) const;
+    BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
+    BufferSlice reserveStaging(size_t size, size_t& offset);
+
+    bool submitOnce(const std::function<bool(Submission&)>& record, bool wait);
+    uint32_t sampleCounts() const;
+    void createViews(Texture& texture);
+    void releaseViews(Texture& texture);
+    ID3D12PipelineState* blitPipeline(DXGI_FORMAT format);
+    bool drawBlit(ID3D12GraphicsCommandList* list, GpuDescriptors& views,
+                  const BlitSource& source, D3D12_CPU_DESCRIPTOR_HANDLE target,
+                  DXGI_FORMAT targetFormat, const Rect& area,
+                  const std::array<float, 4>& uv, bool linear);
+    bool recordMipmaps(ID3D12GraphicsCommandList* list, GpuDescriptors& views,
+                       const Texture& texture);
+    ID3D12Resource* resolveSamples(Texture& texture);
+    bool recordReadback(ID3D12GraphicsCommandList* list, const Texture& texture,
+                        std::span<const Rect> areas, Readback& readback);
+
+    void resetBindings();
+    bool isTarget(uint32_t texture) const;
+    bool flushBindings();
+    bool prepareDraw();
+
+    mutable std::recursive_mutex m_mutex;
+    std::string m_adapterName;
+    bool m_validation = false;
+    bool m_headless = true;
+    std::filesystem::path m_cacheDirectory;
+
+    ComPtr<IDXGIFactory4> m_factory;
+    ComPtr<ID3D12Device> m_device;
+    ComPtr<ID3D12CommandQueue> m_queue;
+    ComPtr<ID3D12GraphicsCommandList> m_list;
+    ComPtr<ID3D12InfoQueue> m_infoQueue;
+    ComPtr<ID3D12RootSignature> m_rootSignature;
+    ComPtr<ID3D12RootSignature> m_blitSignature;
+    ComPtr<ID3DBlob> m_blitVertex;
+    ComPtr<ID3DBlob> m_blitFragment;
+    std::map<DXGI_FORMAT, ComPtr<ID3D12PipelineState>> m_blitPipelines;
+
+    ComPtr<ID3D12Fence> m_frameFence;
+    ComPtr<ID3D12Fence> m_uploadFence;
+    HANDLE m_event = nullptr;
+    uint64_t m_frameValue = 0;
+    uint64_t m_uploadValue = 0;
+
+    CpuDescriptors m_viewDescriptors;
+    CpuDescriptors m_samplerDescriptors;
+    CpuDescriptors m_rtvDescriptors;
+    CpuDescriptors m_dsvDescriptors;
+    D3D12_CPU_DESCRIPTOR_HANDLE m_scratchRtv{};
+
+    ComPtr<IDXGISwapChain3> m_swapchain;
+    std::array<ComPtr<ID3D12Resource>, kSwapBuffers> m_backBuffers;
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, kSwapBuffers> m_backViews{};
+    uint32_t m_backIndex = 0;
+    uint32_t m_width = 0;
+    uint32_t m_height = 0;
+    uint32_t m_swapWidth = 0;
+    uint32_t m_swapHeight = 0;
+    UINT m_swapFlags = 0;
+    bool m_vsync = true;
+
+    uint32_t m_nextId = 1;
+    std::unordered_map<uint32_t, Buffer> m_buffers;
+    std::unordered_map<uint32_t, Texture> m_textures;
+    std::unordered_map<uint32_t, D3D12_CPU_DESCRIPTOR_HANDLE> m_samplers;
+    std::unordered_map<uint32_t, Shader> m_shaders;
+    std::unordered_map<uint32_t, Pipeline> m_pipelines;
+    std::unordered_map<uint32_t, Readback> m_readbacks;
+    std::vector<std::pair<uint64_t, ComPtr<IUnknown>>> m_garbage;
+    std::vector<Submission> m_submissions;
+    std::array<Frame, kFramesInFlight> m_frames;
+    uint32_t m_frameIndex = 0;
+
+    TextureHandle m_defaultTexture;
+    SamplerHandle m_defaultSampler;
+    BufferHandle m_defaultBuffer;
+    BufferHandle m_defaultUniform;
+
+    bool m_recording = false;
+    bool m_inPass = false;
+    PassLayout m_passLayout;
+    uint32_t m_passWidth = 0;
+    uint32_t m_passHeight = 0;
+    uint32_t m_target = 0;
+    uint32_t m_depthTarget = 0;
+    uint32_t m_resolveTarget = 0;
+    std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};
+    uint32_t m_pipeline = 0;
+    bool m_pipelineMatchesPass = false;
+    bool m_emptyScissor = false;
+    bool m_dirty = true;
+
+    std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
+    std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
+    std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
+    std::array<uint32_t, kMaxBufferSlots> m_boundOffsets{};
+    std::array<uint32_t, kMaxUniformSlots> m_boundUniforms{};
+    std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
+    std::array<std::pair<uint32_t, uint32_t>, kMaxVertexBuffers> m_vertexBuffers{};
+    uint32_t m_vertexSlots = 0;
+    uint32_t m_indexBuffer = 0;
+    IndexType m_indexType = IndexType::Uint16;
+    uint32_t m_indexOffset = 0;
+    std::array<uint32_t, kMaxConstantBytes / sizeof(uint32_t)> m_constants{};
+};
+
+} // namespace stratus::d3d12

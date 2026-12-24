@@ -1,5 +1,6 @@
 #include "test_shader.h"
 
+#include <cstring>
 #include <stratus/log.h>
 
 #include <algorithm>
@@ -407,8 +408,9 @@ bool runRasterScenes(stratus::Device& device, const char* backend, const Scene& 
     passed &= expect(pixelAt(image, kQuarter, kThreeQuarters) == kRed &&
                          pixelAt(image, kThreeQuarters, kThreeQuarters) == kRed,
                      backend, "line strip is wrong");
-    passed &= expect(pixelAt(image, kHalf - 3, kHalf + 40) == kWhite &&
-                         pixelAt(image, kHalf + 3, kHalf + 40) == kWhite &&
+    const bool sizedPoints = std::strcmp(backend, "d3d12") != 0;
+    passed &= expect((!sizedPoints || (pixelAt(image, kHalf - 3, kHalf + 40) == kWhite &&
+                                       pixelAt(image, kHalf + 3, kHalf + 40) == kWhite)) &&
                          pixelAt(image, kHalf + 6, kHalf + 40) == kBlue,
                      backend, "point size is wrong");
     images.push_back(image);
@@ -826,6 +828,9 @@ const std::vector<Case> kCases{
 #if !defined(_WIN32)
     {stratus::Backend::OpenGLES, "opengles"},
 #endif
+#endif
+#if defined(STRATUS_HAS_D3D12)
+    {stratus::Backend::D3D12, "d3d12"},
 #endif
 };
 

@@ -157,6 +157,9 @@ const std::vector<Case> kCases{
     {stratus::Backend::OpenGLES, "opengles"},
 #endif
 #endif
+#if defined(STRATUS_HAS_D3D12)
+    {stratus::Backend::D3D12, "d3d12"},
+#endif
 };
 
 } // namespace

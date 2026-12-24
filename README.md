@@ -24,6 +24,7 @@ Use it if you want to control how things get drawn without writing raw Vulkan (f
 ### Backends
 
 - Vulkan
+- D3D12
 - Metal
 - OpenGL
 - OpenGL ES

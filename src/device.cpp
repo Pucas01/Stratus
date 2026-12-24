@@ -13,6 +13,10 @@
 #include "opengl/device.h"
 #endif
 
+#if defined(STRATUS_HAS_D3D12)
+#include "d3d12/device.h"
+#endif
+
 namespace stratus {
 
 std::unique_ptr<Device> createDevice(const DeviceDesc& desc) {
@@ -37,6 +41,13 @@ std::unique_ptr<Device> createDevice(const DeviceDesc& desc) {
             return metal::MetalDevice::create(desc);
 #else
             logging::error("device", "built without Metal");
+            return nullptr;
+#endif
+        case Backend::D3D12:
+#if defined(STRATUS_HAS_D3D12)
+            return d3d12::D3D12Device::create(desc);
+#else
+            logging::error("device", "built without D3D12");
             return nullptr;
 #endif
     }

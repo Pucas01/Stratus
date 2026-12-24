@@ -18,6 +18,7 @@ enum class Backend {
     OpenGL,
     OpenGLES,
     Metal,
+    D3D12,
 };
 
 /// @brief Pipeline stage a shader runs in.
@@ -325,9 +326,11 @@ struct DeviceDesc {
     uint32_t width = 0;
     /// Window height in pixels.
     uint32_t height = 0;
-    /// Vulkan validation layers, or OpenGL debug output.
+    /// Vulkan validation layers, OpenGL debug output or the D3D12 debug layer.
     bool validation = false;
     bool vsync = true;
+    /// folder for compiled shaders, used by D3D12.
+    const char* cacheDirectory = nullptr;
 };
 
 /// @brief Options for Device::createBuffer.
@@ -388,7 +391,7 @@ struct SamplerDesc {
 /// @brief Options for Device::createShader.
 struct ShaderDesc {
     ShaderStage stage = ShaderStage::Vertex;
-    /// SPIR-V on every backend. OpenGL and Metal translate it.
+    /// SPIR-V on every backend. OpenGL, Metal and D3D12 translate it.
     std::span<const std::byte> code;
     const char* entryPoint = "main";
 };
