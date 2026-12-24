@@ -232,7 +232,8 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const Scope scope(*this);
     m_applied = {};
     TextureShape shape;
-    if (!resolveTexture(desc, "gl", shape)) return {};
+    if (!resolveTexture(desc, "gl", shape) || !validSize(shape, desc.type, m_limits, "gl"))
+        return {};
     if (!validSamples(shape.samples, sampleCounts(), "gl")) return {};
     if (shape.samples > 1) return createMultisampled(shape);
     if (isDepth(shape.format)) {

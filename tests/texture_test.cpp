@@ -673,6 +673,25 @@ void testDestroyAfterUpload(Context& context) {
     context.expect(!context.device.isLost(), "the device was reported lost");
 }
 
+void testLimits(Context& context) {
+    const stratus::DeviceLimits& limits = context.device.limits();
+    context.expect(limits.maxTextureSize >= 2048 && limits.maxCubeSize >= 2048 &&
+                       limits.maxTextureLayers >= 256 && limits.maxUniformBytes >= 16384 &&
+                       limits.maxUniformBytes <= stratus::kMaxUniformBytes &&
+                       limits.maxAnisotropy >= 1.0f,
+                   "the limits are too small or missing");
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    const auto wide = context.device.createTexture(
+        {.width = limits.maxTextureSize + 1, .height = 1, .renderTarget = true});
+    const auto deep = context.device.createTexture(
+        {.type = stratus::TextureType::Texture2DArray,
+         .width = 1,
+         .height = 1,
+         .layers = limits.maxTextureLayers + 1});
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    context.expect(!wide && !deep, "a texture over the limits was created");
+}
+
 void testStageLinking(Context& context) {
     const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
                                             "test_link.vert.spv", "vsMain");
@@ -1267,6 +1286,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testFloatDepth(context);
     testDepthBias(context);
     testStageLinking(context);
+    testLimits(context);
     testDestroyAfterUpload(context);
     testSwizzle(context);
     testBlit(context);

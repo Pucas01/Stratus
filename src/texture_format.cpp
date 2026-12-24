@@ -184,6 +184,23 @@ bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const Texture
     return true;
 }
 
+bool validSize(const TextureShape& shape, TextureType type, const DeviceLimits& limits,
+               const char* tag) {
+    const uint32_t side =
+        type == TextureType::Cube ? limits.maxCubeSize : limits.maxTextureSize;
+    if (shape.width > side || shape.height > side) {
+        logging::error(tag, "texture is %ux%u, this adapter allows %ux%u", shape.width,
+                       shape.height, side, side);
+        return false;
+    }
+    if (type == TextureType::Texture2DArray && shape.layers > limits.maxTextureLayers) {
+        logging::error(tag, "texture has %u layers, this adapter allows %u", shape.layers,
+                       limits.maxTextureLayers);
+        return false;
+    }
+    return true;
+}
+
 bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape) {
     const bool array = desc.type == TextureType::Texture2DArray;
     const bool cube = desc.type == TextureType::Cube;

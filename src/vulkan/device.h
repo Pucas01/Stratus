@@ -61,6 +61,7 @@ public:
     bool supportsWireframe() const override { return m_hasWireframe; }
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
     uint32_t maxSamples() const override { return std::bit_floor(m_sampleCounts); }
+    const DeviceLimits& limits() const override { return m_limits; }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -210,6 +211,7 @@ private:
     std::atomic<bool> m_lost = false;
     bool m_vsync = true;
     bool m_headless = false;
+    DeviceLimits m_limits;
     bool m_inPass = false;
     bool m_hasBc = false;
     bool m_hasAstc = false;

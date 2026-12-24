@@ -547,7 +547,8 @@ void VulkanDevice::resolveSamples(VkCommandBuffer commands, const Texture& textu
 
 TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     TextureShape shape;
-    if (!resolveTexture(desc, "vk", shape)) return {};
+    if (!resolveTexture(desc, "vk", shape) || !validSize(shape, desc.type, m_limits, "vk"))
+        return {};
     if (!validSamples(shape.samples, m_sampleCounts, "vk")) return {};
     if (isDepth(shape.format)) return createDepthTexture(desc);
     if (shape.samples > 1) return createMultisampled(shape);

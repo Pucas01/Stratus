@@ -573,6 +573,20 @@ public:
                              uint32_t firstInstance = 0) = 0;
 };
 
+/// @brief Largest sizes the adapter takes. Returned by Device::limits.
+struct DeviceLimits {
+    /// Width and height of a 2D texture or render target.
+    uint32_t maxTextureSize = 0;
+    /// Width and height of one face of a cube map.
+    uint32_t maxCubeSize = 0;
+    /// Layers of a 2D array texture.
+    uint32_t maxTextureLayers = 0;
+    /// Size of one uniform block, at most kMaxUniformBytes.
+    uint32_t maxUniformBytes = 0;
+    /// Highest SamplerDesc::maxAnisotropy. 1 means there is no anisotropic filtering.
+    float maxAnisotropy = 1.0f;
+};
+
 /// @brief Owns the GPU resources and records frames. Made by createDevice.
 ///
 /// Failures are reported through stratus::logging and by an empty handle or false.
@@ -615,6 +629,8 @@ public:
     virtual bool supportsDepthClamp() const = 0;
     /// @brief Highest sample count for render targets.
     virtual uint32_t maxSamples() const = 0;
+    /// @brief Size limits of the adapter.
+    virtual const DeviceLimits& limits() const = 0;
     /// @brief Call when the window changes size.
     virtual void resize(uint32_t width, uint32_t height) = 0;
     /// @brief Turns waiting for vertical blank on or off.

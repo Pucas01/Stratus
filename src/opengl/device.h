@@ -53,6 +53,7 @@ public:
     bool supportsWireframe() const override { return !m_es; }
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
     uint32_t maxSamples() const override { return m_maxSamples; }
+    const DeviceLimits& limits() const override { return m_limits; }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -239,6 +240,7 @@ private:
     Functions m_gl;
     bool m_es = false;
     bool m_headless = false;
+    DeviceLimits m_limits;
     bool m_inPass = false;
     bool m_hasS3tc = false;
     bool m_hasS3tcSrgb = false;

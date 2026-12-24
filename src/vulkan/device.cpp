@@ -116,6 +116,9 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_sampleCounts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts &
                      limits.framebufferStencilSampleCounts;
     m_maxUniformRange = std::min<size_t>(limits.maxUniformBufferRange, kMaxUniformBytes);
+    m_limits = {limits.maxImageDimension2D, limits.maxImageDimensionCube,
+                limits.maxImageArrayLayers, static_cast<uint32_t>(m_maxUniformRange),
+                m_maxAnisotropy};
     m_adapterName = physical.value().name;
     logging::info("vk", "using %s", m_adapterName.c_str());
 

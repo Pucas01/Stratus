@@ -139,6 +139,7 @@ public:
     bool supportsWireframe() const override { return true; }
     bool supportsDepthClamp() const override { return true; }
     uint32_t maxSamples() const override;
+    const DeviceLimits& limits() const override { return m_limits; }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -216,6 +217,7 @@ private:
     std::string m_adapterName;
     bool m_validation = false;
     bool m_headless = true;
+    DeviceLimits m_limits;
     std::filesystem::path m_cacheDirectory;
 
     ComPtr<IDXGIFactory4> m_factory;

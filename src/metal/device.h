@@ -68,6 +68,7 @@ public:
     bool supportsWireframe() const override { return true; }
     bool supportsDepthClamp() const override { return true; }
     uint32_t maxSamples() const override;
+    const DeviceLimits& limits() const override { return m_limits; }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -186,6 +187,7 @@ private:
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     bool m_headless = false;
+    DeviceLimits m_limits;
     bool m_recording = false;
     std::shared_ptr<std::atomic<bool>> m_lost = std::make_shared<std::atomic<bool>>(false);
 

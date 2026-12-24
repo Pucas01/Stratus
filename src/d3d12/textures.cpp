@@ -199,7 +199,8 @@ void D3D12Device::releaseViews(Texture& texture) {
 TextureHandle D3D12Device::createTexture(const TextureDesc& desc) {
     const std::lock_guard lock(m_mutex);
     TextureShape shape;
-    if (!resolveTexture(desc, "d3d12", shape)) return {};
+    if (!resolveTexture(desc, "d3d12", shape) || !validSize(shape, desc.type, m_limits, "d3d12"))
+        return {};
     if (!isDepth(shape.format) && !supportsFormat(shape.format)) {
         logging::error("d3d12", "texture format is not supported by this adapter");
         return {};

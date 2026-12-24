@@ -46,6 +46,8 @@ bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const Texture
 bool resolveReadback(const TextureShape& shape, std::span<const Rect> areas, const char* tag,
                      std::vector<Rect>& resolved, size_t& bytes);
 bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shape);
+bool validSize(const TextureShape& shape, TextureType type, const DeviceLimits& limits,
+               const char* tag);
 bool validRegion(const TextureShape& shape, const TextureRegion& region, size_t bytes,
                  const char* tag);
 

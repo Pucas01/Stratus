@@ -140,7 +140,8 @@ bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>
 TextureHandle MetalDevice::createTexture(const TextureDesc& desc) {
     const AutoreleasePool pool;
     TextureShape shape;
-    if (!resolveTexture(desc, "metal", shape)) return {};
+    if (!resolveTexture(desc, "metal", shape) || !validSize(shape, desc.type, m_limits, "metal"))
+        return {};
     if (!isDepth(shape.format) && !supportsFormat(shape.format)) {
         logging::error("metal", "texture format is not supported by this adapter");
         return {};

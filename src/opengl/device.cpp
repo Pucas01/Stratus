@@ -80,6 +80,14 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     GLint uniformRange = 0;
     m_gl.GetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &uniformRange);
     m_maxUniformRange = std::min<size_t>(static_cast<size_t>(uniformRange), kMaxUniformBytes);
+    const auto integer = [this](GLenum name) {
+        GLint value = 0;
+        m_gl.GetIntegerv(name, &value);
+        return static_cast<uint32_t>(value);
+    };
+    m_limits = {integer(GL_MAX_TEXTURE_SIZE), integer(GL_MAX_CUBE_MAP_TEXTURE_SIZE),
+                integer(GL_MAX_ARRAY_TEXTURE_LAYERS), static_cast<uint32_t>(m_maxUniformRange),
+                m_maxAnisotropy};
     m_gl.Disable(GL_DITHER);
 #if defined(GL_PROGRAM_POINT_SIZE)
     if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);

@@ -43,6 +43,11 @@ bool MetalDevice::init(const DeviceDesc& desc) {
     m_device = own(MTL::CreateSystemDefaultDevice());
     if (!check(m_device.get(), nullptr, "there is no Metal device")) return false;
     m_adapterName = m_device->name()->utf8String();
+    const uint32_t side = m_device->supportsFamily(MTL::GPUFamilyApple3) ||
+                                  m_device->supportsFamily(MTL::GPUFamilyMac2)
+                              ? 16384
+                              : 8192;
+    m_limits = {side, side, 2048, kMaxUniformBytes, 16.0f};
     m_queue = own(m_device->newCommandQueue());
     if (!check(m_queue.get(), nullptr, "newCommandQueue")) return false;
 

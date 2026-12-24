@@ -135,6 +135,8 @@ bool D3D12Device::init(const DeviceDesc& desc) {
     if (!adapter && !check(m_factory->EnumAdapters1(0, &adapter), "EnumAdapters1")) return false;
     DXGI_ADAPTER_DESC1 info{};
     if (SUCCEEDED(adapter->GetDesc1(&info))) m_adapterName = narrow(info.Description);
+    m_limits = {D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D12_REQ_TEXTURECUBE_DIMENSION,
+                D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION, kMaxUniformBytes, 16.0f};
 
     if (!check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&m_device)),
                "D3D12CreateDevice"))
