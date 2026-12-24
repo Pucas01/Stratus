@@ -142,7 +142,7 @@ BufferHandle D3D12Device::allocateBuffer(size_t size, BufferUsage usage, bool tr
     return {id};
 }
 
-BufferHandle D3D12Device::createBuffer(const BufferDesc& desc) {
+BufferHandle D3D12Device::makeBuffer(const BufferDesc& desc) {
     const std::lock_guard lock(m_mutex);
     if (desc.data.empty()) {
         logging::error("d3d12", "buffer is empty");
@@ -226,7 +226,7 @@ ShaderHandle D3D12Device::createShader(const ShaderDesc& desc) {
     return {id};
 }
 
-PipelineHandle D3D12Device::createPipeline(const PipelineDesc& desc) {
+PipelineHandle D3D12Device::makePipeline(const PipelineDesc& desc) {
     ComPtr<ID3DBlob> vertex;
     ComPtr<ID3DBlob> fragment;
     std::string vertexSource;

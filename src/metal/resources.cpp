@@ -100,7 +100,7 @@ BufferHandle MetalDevice::allocateBuffer(size_t size, BufferUsage usage, bool tr
     return {id};
 }
 
-BufferHandle MetalDevice::createBuffer(const BufferDesc& desc) {
+BufferHandle MetalDevice::makeBuffer(const BufferDesc& desc) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
     if (desc.data.empty()) {
@@ -193,7 +193,7 @@ ShaderHandle MetalDevice::createShader(const ShaderDesc& desc) {
     return {id};
 }
 
-PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
+PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
     const AutoreleasePool pool;
     NS::SharedPtr<MTL::Function> vertex;
     NS::SharedPtr<MTL::Function> fragment;
@@ -225,6 +225,8 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
 
     const auto info = own(MTL::RenderPipelineDescriptor::alloc()->init());
     info->setVertexFunction(vertex.get());
+    if (desc.name)
+        info->setLabel(NS::String::string(desc.name, NS::UTF8StringEncoding));
     info->setFragmentFunction(fragment.get());
     info->setRasterSampleCount(desc.samples);
 

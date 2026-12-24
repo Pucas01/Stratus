@@ -246,6 +246,8 @@ void OpenGLDevice::queryExtensions() {
         if (extension == "GL_EXT_texture_compression_bptc") m_hasBptc = true;
         if (extension == "GL_KHR_texture_compression_astc_ldr") m_hasAstc = true;
         if (extension == "GL_EXT_depth_clamp") m_hasDepthClamp = true;
+        if (extension == "GL_KHR_debug")
+            m_hasDebug = m_gl.ObjectLabel && m_gl.PushDebugGroup && m_gl.PopDebugGroup;
         if (extension == "GL_ARB_buffer_storage" || extension == "GL_EXT_buffer_storage")
             m_hasBufferStorage = m_gl.BufferStorage != nullptr;
         if (extension == "GL_EXT_texture_filter_anisotropic" ||

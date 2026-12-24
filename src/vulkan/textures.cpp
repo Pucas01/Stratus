@@ -545,7 +545,7 @@ void VulkanDevice::resolveSamples(VkCommandBuffer commands, const Texture& textu
                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 }
 
-TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
+TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
     TextureShape shape;
     if (!resolveTexture(desc, "vk", shape) || !validSize(shape, desc.type, m_limits, "vk"))
         return {};

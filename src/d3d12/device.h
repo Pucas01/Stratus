@@ -1,5 +1,6 @@
 #pragma once
 
+#include "debug_groups.h"
 #include "d3d12/descriptors.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -153,6 +154,8 @@ public:
 
     void beginRenderPass(const RenderPassDesc& desc) override;
     void endRenderPass() override;
+    void pushGroup(const char* name) override;
+    void popGroup() override;
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
@@ -177,6 +180,12 @@ public:
 
 private:
     D3D12Device() = default;
+
+    BufferHandle makeBuffer(const BufferDesc& desc);
+    TextureHandle makeTexture(const TextureDesc& desc);
+    PipelineHandle makePipeline(const PipelineDesc& desc);
+    void emitPushGroup(const char* name);
+    void emitPopGroup();
 
     bool init(const DeviceDesc& desc);
     bool createRootSignatures();
@@ -217,6 +226,7 @@ private:
     std::string m_adapterName;
     bool m_validation = false;
     bool m_headless = true;
+    DebugGroups m_groups;
     DeviceLimits m_limits;
     std::filesystem::path m_cacheDirectory;
 

@@ -129,6 +129,9 @@ struct Functions {
 #define STRATUS_GL_MEMBER(type, name) type name = nullptr;
     STRATUS_GL_FUNCTIONS(STRATUS_GL_MEMBER)
 #undef STRATUS_GL_MEMBER
+    PFNGLOBJECTLABELPROC ObjectLabel = nullptr;
+    PFNGLPUSHDEBUGGROUPPROC PushDebugGroup = nullptr;
+    PFNGLPOPDEBUGGROUPPROC PopDebugGroup = nullptr;
     BufferStorageFn BufferStorage = nullptr;
     ViewportIndexedfFn ViewportIndexedf = nullptr;
 #if !defined(__ANDROID__)

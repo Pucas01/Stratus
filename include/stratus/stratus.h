@@ -338,6 +338,8 @@ struct BufferDesc {
     /// Initial contents. Its size is the size of the buffer and cannot be zero.
     std::span<const std::byte> data;
     BufferUsage usage = BufferUsage::Storage;
+    /// name shown in graphics debuggers such as RenderDoc. Optional.
+    const char* name = nullptr;
 };
 
 /// @brief Options for Device::createTexture.
@@ -358,6 +360,8 @@ struct TextureDesc {
     ComponentMapping swizzle{};
     /// Above one makes a multisampled render target, which takes no data.
     uint32_t samples = 1;
+    /// name shown in graphics debuggers such as RenderDoc. Optional.
+    const char* name = nullptr;
 };
 
 /// @brief Rectangle of one layer and mip level. Compressed formats need 4x4 block alignment.
@@ -475,6 +479,8 @@ struct PipelineDesc {
     bool depthClip = true;
     /// Sample count of the targets. The window always has one.
     uint32_t samples = 1;
+    /// name shown in graphics debuggers such as RenderDoc. Optional.
+    const char* name = nullptr;
 };
 
 /// @brief Targets and load behaviour of a render pass.
@@ -522,6 +528,13 @@ public:
     virtual void beginRenderPass(const RenderPassDesc& desc) = 0;
     /// @brief Ends the current render pass.
     virtual void endRenderPass() = 0;
+    /// @brief Opens a named group of commands, shown in graphics debuggers.
+    ///
+    /// Groups nest. One opened inside a render pass closes in that pass, and one opened outside
+    /// closes outside. Groups left open are closed when the pass or frame ends.
+    virtual void pushGroup(const char* name) = 0;
+    /// @brief Closes the last group opened.
+    virtual void popGroup() = 0;
     /// @brief Binds a pipeline whose targets match the current pass.
     virtual void setPipeline(PipelineHandle pipeline) = 0;
     /// @brief Binds a texture to a slot in set 0.

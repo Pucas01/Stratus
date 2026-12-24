@@ -304,6 +304,8 @@ void VulkanDevice::setScissor(const Rect& scissor) {
 void VulkanDevice::endRenderPass() {
     const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
+    for (; m_groups.inPass > 0; --m_groups.inPass)
+        emitPopGroup();
     m_inPass = false;
     VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     vkCmdEndRendering(commands);
@@ -489,6 +491,8 @@ bool VulkanDevice::endFrame() {
     const std::lock_guard lock(m_mutex);
     if (!m_recording) return false;
     Frame& frame = m_frames[m_frameIndex];
+    for (; m_groups.outside > 0; --m_groups.outside)
+        emitPopGroup();
     m_recording = false;
     if (!m_headless) transitionImage(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if (!check(watch(vkEndCommandBuffer(frame.commands)), "vkEndCommandBuffer")) {

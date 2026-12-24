@@ -102,7 +102,7 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
     return {id};
 }
 
-BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
+BufferHandle VulkanDevice::makeBuffer(const BufferDesc& desc) {
     const std::lock_guard lock(m_mutex);
     if (desc.data.empty()) {
         logging::error("vk", "buffer is empty");
@@ -187,7 +187,7 @@ ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
     return {id};
 }
 
-PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
+PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
     const std::shared_lock shaders(m_shaderMutex);
     std::unique_lock lock(m_mutex);
     auto vertex = m_shaders.find(desc.vertex.id);

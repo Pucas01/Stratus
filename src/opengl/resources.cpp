@@ -182,7 +182,7 @@ BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const 
     return {id};
 }
 
-BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
+BufferHandle OpenGLDevice::makeBuffer(const BufferDesc& desc) {
     const Scope scope(*this);
     if (desc.data.empty()) {
         logging::error("gl", "buffer is empty");
@@ -228,7 +228,7 @@ BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, Buffer
     return slice;
 }
 
-TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
+TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
     const Scope scope(*this);
     m_applied = {};
     TextureShape shape;
@@ -627,7 +627,7 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
     return {id};
 }
 
-PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
+PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     const Scope scope(*this);
     m_applied = {};
     auto vertex = m_shaders.find(desc.vertex.id);

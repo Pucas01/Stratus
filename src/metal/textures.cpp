@@ -137,7 +137,7 @@ bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>
                  commands->error(), "upload");
 }
 
-TextureHandle MetalDevice::createTexture(const TextureDesc& desc) {
+TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     const AutoreleasePool pool;
     TextureShape shape;
     if (!resolveTexture(desc, "metal", shape) || !validSize(shape, desc.type, m_limits, "metal"))

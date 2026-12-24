@@ -12,6 +12,14 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     }
     STRATUS_GL_FUNCTIONS(STRATUS_GL_LOAD)
 #undef STRATUS_GL_LOAD
+#define STRATUS_GL_LOAD_DEBUG(type, name)                                                          \
+    functions.name = reinterpret_cast<type>(context.procAddress("gl" #name));                      \
+    if (!functions.name)                                                                           \
+        functions.name = reinterpret_cast<type>(context.procAddress("gl" #name "KHR"));
+    STRATUS_GL_LOAD_DEBUG(PFNGLOBJECTLABELPROC, ObjectLabel)
+    STRATUS_GL_LOAD_DEBUG(PFNGLPUSHDEBUGGROUPPROC, PushDebugGroup)
+    STRATUS_GL_LOAD_DEBUG(PFNGLPOPDEBUGGROUPPROC, PopDebugGroup)
+#undef STRATUS_GL_LOAD_DEBUG
     functions.BufferStorage =
         reinterpret_cast<BufferStorageFn>(context.procAddress("glBufferStorage"));
     if (!functions.BufferStorage)

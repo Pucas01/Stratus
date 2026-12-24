@@ -313,6 +313,8 @@ void OpenGLDevice::setScissor(const Rect& scissor) {
 
 void OpenGLDevice::endRenderPass() {
     const Scope scope(*this);
+    for (; m_groups.inPass > 0; --m_groups.inPass)
+        emitPopGroup();
     m_inPass = false;
     const auto source = m_textures.find(m_target);
     const auto resolved = m_textures.find(m_resolveTarget);
@@ -589,6 +591,8 @@ bool OpenGLDevice::isLost() const {
 bool OpenGLDevice::endFrame() {
     const Scope scope(*this);
     if (!m_recording) return false;
+    for (; m_groups.outside > 0; --m_groups.outside)
+        emitPopGroup();
     m_recording = false;
     const uint32_t finished = m_frameIndex;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;

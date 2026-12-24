@@ -1,5 +1,6 @@
 #pragma once
 
+#include "debug_groups.h"
 #include "opengl/functions.h"
 #include "opengl/translate.h"
 #include "platform/gl_context.h"
@@ -65,6 +66,8 @@ public:
 
     void beginRenderPass(const RenderPassDesc& desc) override;
     void endRenderPass() override;
+    void pushGroup(const char* name) override;
+    void popGroup() override;
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
@@ -192,6 +195,13 @@ private:
 
     OpenGLDevice() = default;
 
+    BufferHandle makeBuffer(const BufferDesc& desc);
+    TextureHandle makeTexture(const TextureDesc& desc);
+    PipelineHandle makePipeline(const PipelineDesc& desc);
+    void setName(GLenum kind, GLuint object, const char* name);
+    void emitPushGroup(const char* name);
+    void emitPopGroup();
+
     void acquire();
     void release();
     bool recordingHere() const;
@@ -240,6 +250,8 @@ private:
     Functions m_gl;
     bool m_es = false;
     bool m_headless = false;
+    DebugGroups m_groups;
+    bool m_hasDebug = false;
     DeviceLimits m_limits;
     bool m_inPass = false;
     bool m_hasS3tc = false;

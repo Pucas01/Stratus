@@ -59,8 +59,13 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     else
         instanceBuilder.enable_extension(VK_KHR_SURFACE_EXTENSION_NAME)
             .enable_extension(platformExtension);
-    if (desc.validation)
+    if (desc.validation) {
         instanceBuilder.request_validation_layers().set_debug_callback(logValidation);
+    } else {
+        const auto system = vkb::SystemInfo::get_system_info(vkGetInstanceProcAddr);
+        if (system && system.value().debug_utils_available)
+            instanceBuilder.enable_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    }
 
     auto instance = instanceBuilder.build();
     if (!instance) {

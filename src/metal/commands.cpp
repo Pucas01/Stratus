@@ -65,6 +65,8 @@ bool MetalDevice::endFrame() {
     if (!m_recording) return false;
     const AutoreleasePool pool;
     endRenderPass();
+    for (; m_groups.outside > 0; --m_groups.outside)
+        emitPopGroup();
     if (m_drawable) m_commands->presentDrawable(m_drawable.get());
     watch(m_commands.get(), "frame");
     m_commands->commit();
@@ -205,6 +207,8 @@ void MetalDevice::endRenderPass() {
     const std::lock_guard lock(m_mutex);
     if (!m_encoder) return;
     const AutoreleasePool pool;
+    for (; m_groups.inPass > 0; --m_groups.inPass)
+        emitPopGroup();
     m_encoder->endEncoding();
     m_encoder.reset();
     m_target = 0;

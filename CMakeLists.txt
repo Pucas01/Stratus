@@ -106,6 +106,7 @@ target_include_directories(stratus PUBLIC include PRIVATE src)
 if(APPLE)
     target_sources(stratus PRIVATE
         src/metal/commands.cpp
+        src/metal/debug.cpp
         src/metal/device.cpp
         src/metal/implementation.cpp
         src/metal/resources.cpp
@@ -123,6 +124,7 @@ else()
         src/vulkan/allocator.cpp
         src/vulkan/bindings.cpp
         src/vulkan/commands.cpp
+        src/vulkan/debug.cpp
         src/vulkan/device.cpp
         src/vulkan/resources.cpp
         src/vulkan/swapchain.cpp
@@ -143,6 +145,7 @@ if(STRATUS_OPENGL)
     target_sources(stratus PRIVATE
         src/opengl/commands.cpp
         src/opengl/depth_read.cpp
+        src/opengl/debug.cpp
         src/opengl/device.cpp
         src/opengl/functions.cpp
         src/opengl/resources.cpp
@@ -173,6 +176,7 @@ if(STRATUS_D3D12)
         src/d3d12/cache.cpp
         src/d3d12/commands.cpp
         src/d3d12/descriptors.cpp
+        src/d3d12/debug.cpp
         src/d3d12/device.cpp
         src/d3d12/link.cpp
         src/d3d12/lower.cpp

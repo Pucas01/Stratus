@@ -196,7 +196,7 @@ void D3D12Device::releaseViews(Texture& texture) {
     m_dsvDescriptors.free(texture.dsv);
 }
 
-TextureHandle D3D12Device::createTexture(const TextureDesc& desc) {
+TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
     const std::lock_guard lock(m_mutex);
     TextureShape shape;
     if (!resolveTexture(desc, "d3d12", shape) || !validSize(shape, desc.type, m_limits, "d3d12"))

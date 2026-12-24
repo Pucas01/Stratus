@@ -60,6 +60,8 @@ bool D3D12Device::endFrame() {
     const std::lock_guard lock(m_mutex);
     if (!m_recording) return false;
     endRenderPass();
+    for (; m_groups.outside > 0; --m_groups.outside)
+        emitPopGroup();
     if (!m_headless)
         transition(m_list.Get(), m_backBuffers[m_backIndex].Get(),
                    D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
@@ -211,6 +213,8 @@ void D3D12Device::beginRenderPass(const RenderPassDesc& desc) {
 void D3D12Device::endRenderPass() {
     const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
+    for (; m_groups.inPass > 0; --m_groups.inPass)
+        emitPopGroup();
     ID3D12Resource* resolved = nullptr;
     if (m_resolveTarget) {
         const auto found = m_textures.find(m_resolveTarget);

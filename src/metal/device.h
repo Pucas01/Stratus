@@ -1,5 +1,6 @@
 #pragma once
 
+#include "debug_groups.h"
 #include "metal/translate.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -80,6 +81,8 @@ public:
 
     void beginRenderPass(const RenderPassDesc& desc) override;
     void endRenderPass() override;
+    void pushGroup(const char* name) override;
+    void popGroup() override;
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
@@ -149,6 +152,12 @@ private:
 
     MetalDevice() = default;
 
+    BufferHandle makeBuffer(const BufferDesc& desc);
+    TextureHandle makeTexture(const TextureDesc& desc);
+    PipelineHandle makePipeline(const PipelineDesc& desc);
+    void emitPushGroup(const char* name);
+    void emitPopGroup();
+
     bool init(const DeviceDesc& desc);
     bool createDefaultResources();
     bool createBlitLibrary();
@@ -187,6 +196,7 @@ private:
     uint32_t m_width = 0;
     uint32_t m_height = 0;
     bool m_headless = false;
+    DebugGroups m_groups;
     DeviceLimits m_limits;
     bool m_recording = false;
     std::shared_ptr<std::atomic<bool>> m_lost = std::make_shared<std::atomic<bool>>(false);

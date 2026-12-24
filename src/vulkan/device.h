@@ -1,5 +1,6 @@
 #pragma once
 
+#include "debug_groups.h"
 #include "platform/iplatform.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -73,6 +74,8 @@ public:
 
     void beginRenderPass(const RenderPassDesc& desc) override;
     void endRenderPass() override;
+    void pushGroup(const char* name) override;
+    void popGroup() override;
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
@@ -157,6 +160,13 @@ private:
 
     VulkanDevice() = default;
 
+    BufferHandle makeBuffer(const BufferDesc& desc);
+    TextureHandle makeTexture(const TextureDesc& desc);
+    PipelineHandle makePipeline(const PipelineDesc& desc);
+    template <typename Handle> void setName(VkObjectType type, Handle object, const char* name);
+    void emitPushGroup(const char* name);
+    void emitPopGroup();
+
     bool init(const DeviceDesc& desc);
     bool createFrames();
     bool createLayouts();
@@ -211,6 +221,7 @@ private:
     std::atomic<bool> m_lost = false;
     bool m_vsync = true;
     bool m_headless = false;
+    DebugGroups m_groups;
     DeviceLimits m_limits;
     bool m_inPass = false;
     bool m_hasBc = false;

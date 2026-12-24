@@ -692,6 +692,32 @@ void testLimits(Context& context) {
     context.expect(!wide && !deep, "a texture over the limits was created");
 }
 
+void testNamesAndGroups(Context& context) {
+    const auto texture = context.device.createTexture(
+        {.width = kSize, .height = kSize, .renderTarget = true, .name = "named target"});
+    const std::vector<std::byte> bytes(64);
+    const auto buffer = context.device.createBuffer({.data = bytes, .name = "named buffer"});
+    const std::string longName(400, 'x');
+    stratus::CommandList* commands = context.device.beginFrame();
+    if (!commands) return;
+    commands->pushGroup("frame group");
+    commands->pushGroup(longName.c_str());
+    commands->popGroup();
+    commands->beginRenderPass({.target = texture});
+    commands->pushGroup("pass group");
+    commands->pushGroup("left open");
+    commands->endRenderPass();
+    commands->popGroup();
+    stratus::logging::setMinLevel(stratus::LogLevel::Off);
+    commands->popGroup();
+    stratus::logging::setMinLevel(stratus::LogLevel::Info);
+    commands->pushGroup("also left open");
+    context.expect(texture && buffer && context.device.endFrame(),
+                   "names or groups broke the frame");
+    context.device.destroy(texture);
+    context.device.destroy(buffer);
+}
+
 void testStageLinking(Context& context) {
     const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
                                             "test_link.vert.spv", "vsMain");
@@ -1287,6 +1313,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testDepthBias(context);
     testStageLinking(context);
     testLimits(context);
+    testNamesAndGroups(context);
     testDestroyAfterUpload(context);
     testSwizzle(context);
     testBlit(context);
