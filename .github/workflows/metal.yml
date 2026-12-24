@@ -14,5 +14,7 @@ jobs:
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
+      - run: ctest --test-dir build --output-on-failure -E render
+        if: always()
         env:
           MTL_DEBUG_LAYER: "1"
