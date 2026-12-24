@@ -290,8 +290,11 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
 void OpenGLDevice::setViewport(const Viewport& viewport) {
     const Scope scope(*this);
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
-    m_gl.Viewport(static_cast<GLint>(viewport.x), static_cast<GLint>(viewport.y),
-                  static_cast<GLsizei>(viewport.width), static_cast<GLsizei>(viewport.height));
+    if (m_gl.ViewportIndexedf)
+        m_gl.ViewportIndexedf(0, viewport.x, viewport.y, viewport.width, viewport.height);
+    else
+        m_gl.Viewport(static_cast<GLint>(viewport.x), static_cast<GLint>(viewport.y),
+                      static_cast<GLsizei>(viewport.width), static_cast<GLsizei>(viewport.height));
     m_gl.DepthRangef(viewport.minDepth, viewport.maxDepth);
 }
 

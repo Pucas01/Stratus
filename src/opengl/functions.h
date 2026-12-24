@@ -120,12 +120,15 @@ namespace stratus::opengl {
 
 using BufferStorageFn = void(STRATUS_GL_CALL*)(GLenum target, GLsizeiptr size, const void* data,
                                                GLbitfield flags);
+using ViewportIndexedfFn = void(STRATUS_GL_CALL*)(GLuint index, GLfloat x, GLfloat y, GLfloat width,
+                                                  GLfloat height);
 
 struct Functions {
 #define STRATUS_GL_MEMBER(type, name) type name = nullptr;
     STRATUS_GL_FUNCTIONS(STRATUS_GL_MEMBER)
 #undef STRATUS_GL_MEMBER
     BufferStorageFn BufferStorage = nullptr;
+    ViewportIndexedfFn ViewportIndexedf = nullptr;
 #if !defined(__ANDROID__)
     PFNGLPOLYGONMODEPROC PolygonMode = nullptr;
 #endif

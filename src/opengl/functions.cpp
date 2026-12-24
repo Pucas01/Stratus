@@ -17,6 +17,11 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     if (!functions.BufferStorage)
         functions.BufferStorage =
             reinterpret_cast<BufferStorageFn>(context.procAddress("glBufferStorageEXT"));
+    functions.ViewportIndexedf =
+        reinterpret_cast<ViewportIndexedfFn>(context.procAddress("glViewportIndexedf"));
+    if (!functions.ViewportIndexedf)
+        functions.ViewportIndexedf =
+            reinterpret_cast<ViewportIndexedfFn>(context.procAddress("glViewportIndexedfOES"));
 #if !defined(__ANDROID__)
     functions.PolygonMode =
         reinterpret_cast<PFNGLPOLYGONMODEPROC>(context.procAddress("glPolygonMode"));
