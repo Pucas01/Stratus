@@ -1,4 +1,5 @@
 #include "opengl/device.h"
+#include "texture_format.h"
 
 #include <algorithm>
 #include <cstring>
@@ -7,6 +8,7 @@ namespace stratus::opengl {
 namespace {
 
 constexpr size_t kMaxLabel = 255;
+constexpr GLenum kGpuDisjoint = 0x8FBB;
 
 GLsizei labelLength(const char* text) {
     return static_cast<GLsizei>(std::min(std::strlen(text), kMaxLabel));
@@ -47,12 +49,47 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
     return handle;
 }
 
+void OpenGLDevice::writeTimestamp(std::optional<uint32_t> query) {
+    if (query && m_hasTimers)
+        m_gl.QueryCounter(m_queries[m_frameIndex][*query], GL_TIMESTAMP);
+}
+
+void OpenGLDevice::createTimers() {
+    if (!m_gpuTimings) return;
+    if (!m_gl.GenQueries || !m_gl.DeleteQueries || !m_gl.QueryCounter ||
+        !m_gl.GetQueryObjectui64v) {
+        logging::info("gl", "this driver cannot time the GPU");
+        return;
+    }
+    for (auto& queries : m_queries)
+        m_gl.GenQueries(kTimerQueries, queries.data());
+    m_hasTimers = true;
+}
+
+void OpenGLDevice::beginTiming() {
+    if (!m_hasTimers) return;
+    TimerSpans& spans = m_spans[m_frameIndex];
+    std::vector<uint64_t> ticks(spans.queries());
+    for (size_t i = 0; i < ticks.size(); ++i) {
+        GLuint64 value = 0;
+        m_gl.GetQueryObjectui64v(m_queries[m_frameIndex][i], GL_QUERY_RESULT, &value);
+        ticks[i] = value;
+    }
+    GLint disjoint = 0;
+    if (m_es) m_gl.GetIntegerv(kGpuDisjoint, &disjoint);
+    if (!ticks.empty() && !disjoint) m_timings = spans.read(ticks, 1e-6);
+    spans.reset();
+    writeTimestamp(spans.open("frame"));
+}
+
 void OpenGLDevice::emitPushGroup(const char* name) {
+    writeTimestamp(m_spans[m_frameIndex].open(name));
     if (m_hasDebug)
         m_gl.PushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, labelLength(name), name);
 }
 
 void OpenGLDevice::emitPopGroup() {
+    writeTimestamp(m_spans[m_frameIndex].close());
     if (m_hasDebug) m_gl.PopDebugGroup();
 }
 
@@ -66,6 +103,22 @@ void OpenGLDevice::pushGroup(const char* name) {
 void OpenGLDevice::popGroup() {
     const Scope scope(*this);
     if (m_recording && m_groups.close(m_inPass, "gl")) emitPopGroup();
+}
+
+MemoryStats OpenGLDevice::memoryStats() {
+    const std::lock_guard lock(m_mutex);
+    MemoryStats stats;
+    for (const auto& [id, buffer] : m_buffers)
+        stats.bufferBytes += buffer.size;
+    for (const auto& [id, texture] : m_textures)
+        stats.textureBytes +=
+            textureDataBytes(texture.shape, texture.shape.levels) * texture.shape.samples;
+    return stats;
+}
+
+std::vector<GpuTiming> OpenGLDevice::timings() {
+    const std::lock_guard lock(m_mutex);
+    return m_timings;
 }
 
 } // namespace stratus::opengl

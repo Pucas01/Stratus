@@ -35,6 +35,12 @@ CommandList* MetalDevice::beginFrame() {
     }
     const AutoreleasePool pool;
     if (previous) previous->waitUntilCompleted();
+    if (previous && m_gpuTimings &&
+        previous->status() == MTL::CommandBufferStatusCompleted) {
+        const double milliseconds = (previous->GPUEndTime() - previous->GPUStartTime()) * 1e3;
+        const std::lock_guard lock(m_mutex);
+        m_timings = {{"frame", 0, milliseconds}};
+    }
 
     NS::SharedPtr<CA::MetalDrawable> drawable;
     if (!m_headless) {

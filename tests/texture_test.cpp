@@ -718,6 +718,40 @@ void testNamesAndGroups(Context& context) {
     context.device.destroy(buffer);
 }
 
+void testTimingsAndMemory(stratus::Backend backend, const char* name, Context& outer) {
+    const auto device = stratus::createDevice({.backend = backend, .gpuTimings = true});
+    if (!device) return outer.expect(false, "could not create a timed device");
+    const auto before = device->memoryStats();
+    const auto target =
+        device->createTexture({.width = 256, .height = 256, .renderTarget = true});
+    const auto after = device->memoryStats();
+    outer.expect(after.textureBytes - before.textureBytes == 256 * 256 * 4 &&
+                     after.bufferBytes > 0,
+                 "memory stats are wrong");
+    for (int frame = 0; frame < 6; ++frame) {
+        stratus::CommandList* commands = device->beginFrame();
+        if (!commands) return;
+        commands->pushGroup("outer");
+        commands->beginRenderPass({.target = target});
+        commands->pushGroup("inner");
+        commands->popGroup();
+        commands->endRenderPass();
+        commands->popGroup();
+        device->endFrame();
+        device->waitIdle();
+    }
+    const auto times = device->timings();
+    if (backend != stratus::Backend::Metal) {
+        outer.expect(times.size() == 3 && times[0].name == "frame" && times[1].name == "outer" &&
+                         times[2].name == "inner" && times[2].depth == 2 &&
+                         times[0].milliseconds >= times[1].milliseconds,
+                     "GPU timings are missing or wrong");
+    }
+    for (const auto& time : times)
+        stratus::logging::info("test", "%s: %*s%s %.4f ms", name, static_cast<int>(time.depth * 2),
+                               "", time.name.c_str(), time.milliseconds);
+}
+
 void testStageLinking(Context& context) {
     const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
                                             "test_link.vert.spv", "vsMain");
@@ -1322,6 +1356,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testThreads(context);
     testWireframe(context);
     testRejected(context);
+    testTimingsAndMemory(backend, name, context);
     device->waitIdle();
     return context.passed;
 }

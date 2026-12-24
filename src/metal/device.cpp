@@ -43,6 +43,7 @@ bool MetalDevice::init(const DeviceDesc& desc) {
     m_device = own(MTL::CreateSystemDefaultDevice());
     if (!check(m_device.get(), nullptr, "there is no Metal device")) return false;
     m_adapterName = m_device->name()->utf8String();
+    m_gpuTimings = desc.gpuTimings;
     const uint32_t side = m_device->supportsFamily(MTL::GPUFamilyApple3) ||
                                   m_device->supportsFamily(MTL::GPUFamilyMac2)
                               ? 16384

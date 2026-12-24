@@ -1,6 +1,7 @@
 #pragma once
 
 #include "debug_groups.h"
+#include "gpu_timer.h"
 #include "opengl/functions.h"
 #include "opengl/translate.h"
 #include "platform/gl_context.h"
@@ -55,6 +56,8 @@ public:
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
     uint32_t maxSamples() const override { return m_maxSamples; }
     const DeviceLimits& limits() const override { return m_limits; }
+    std::vector<GpuTiming> timings() override;
+    MemoryStats memoryStats() override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -201,6 +204,9 @@ private:
     void setName(GLenum kind, GLuint object, const char* name);
     void emitPushGroup(const char* name);
     void emitPopGroup();
+    void createTimers();
+    void beginTiming();
+    void writeTimestamp(std::optional<uint32_t> query);
 
     void acquire();
     void release();
@@ -251,6 +257,11 @@ private:
     bool m_es = false;
     bool m_headless = false;
     DebugGroups m_groups;
+    std::vector<GpuTiming> m_timings;
+    bool m_gpuTimings = false;
+    bool m_hasTimers = false;
+    std::array<std::array<GLuint, kTimerQueries>, kFramesInFlight> m_queries{};
+    std::array<TimerSpans, kFramesInFlight> m_spans;
     bool m_hasDebug = false;
     DeviceLimits m_limits;
     bool m_inPass = false;

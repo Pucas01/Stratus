@@ -71,6 +71,8 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     }
     queryExtensions();
     querySamples();
+    m_gpuTimings = desc.gpuTimings;
+    createTimers();
 #if !defined(__ANDROID__)
     if (!m_es && !m_gl.PolygonMode) {
         logging::error("gl", "glPolygonMode is missing");

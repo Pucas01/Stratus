@@ -1,6 +1,7 @@
 #pragma once
 
 #include "debug_groups.h"
+#include "gpu_timer.h"
 #include "d3d12/descriptors.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -141,6 +142,8 @@ public:
     bool supportsDepthClamp() const override { return true; }
     uint32_t maxSamples() const override;
     const DeviceLimits& limits() const override { return m_limits; }
+    std::vector<GpuTiming> timings() override;
+    MemoryStats memoryStats() override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -186,6 +189,10 @@ private:
     PipelineHandle makePipeline(const PipelineDesc& desc);
     void emitPushGroup(const char* name);
     void emitPopGroup();
+    bool createTimers();
+    void beginTiming();
+    void endTiming();
+    void writeTimestamp(std::optional<uint32_t> query);
 
     bool init(const DeviceDesc& desc);
     bool createRootSignatures();
@@ -227,6 +234,13 @@ private:
     bool m_validation = false;
     bool m_headless = true;
     DebugGroups m_groups;
+    std::vector<GpuTiming> m_timings;
+    bool m_gpuTimings = false;
+    double m_millisecondsPerTick = 0.0;
+    std::array<ComPtr<ID3D12QueryHeap>, kFramesInFlight> m_queryHeaps;
+    std::array<ComPtr<ID3D12Resource>, kFramesInFlight> m_queryResults;
+    std::array<TimerSpans, kFramesInFlight> m_spans;
+    ComPtr<IDXGIAdapter3> m_adapter;
     DeviceLimits m_limits;
     std::filesystem::path m_cacheDirectory;
 

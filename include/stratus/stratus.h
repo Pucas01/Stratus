@@ -3,6 +3,8 @@
 /// @file stratus.h
 /// @brief Devices, resources and command recording.
 
+#include <vector>
+#include <string>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -329,6 +331,8 @@ struct DeviceDesc {
     /// Vulkan validation layers, OpenGL debug output or the D3D12 debug layer.
     bool validation = false;
     bool vsync = true;
+    /// Measure the GPU time of each frame and debug group, for Device::timings.
+    bool gpuTimings = false;
     /// folder for compiled shaders, used by D3D12.
     const char* cacheDirectory = nullptr;
 };
@@ -600,6 +604,26 @@ struct DeviceLimits {
     float maxAnisotropy = 1.0f;
 };
 
+/// @brief GPU time of one frame or debug group.
+struct GpuTiming {
+    std::string name;
+    /// Nesting level. The whole frame is 0.
+    uint32_t depth = 0;
+    double milliseconds = 0.0;
+};
+
+/// @brief GPU memory in use. Returned by Device::memoryStats.
+struct MemoryStats {
+    /// Bytes asked for by buffers, counting the ones Stratus makes for itself.
+    uint64_t bufferBytes = 0;
+    /// Bytes of texel data in textures, without driver padding.
+    uint64_t textureBytes = 0;
+    /// Video memory the whole process uses, or 0 where the driver does not say.
+    uint64_t usedBytes = 0;
+    /// Video memory the process can use before it slows down, or 0 where unknown.
+    uint64_t budgetBytes = 0;
+};
+
 /// @brief Owns the GPU resources and records frames. Made by createDevice.
 ///
 /// Failures are reported through stratus::logging and by an empty handle or false.
@@ -644,6 +668,14 @@ public:
     virtual uint32_t maxSamples() const = 0;
     /// @brief Size limits of the adapter.
     virtual const DeviceLimits& limits() const = 0;
+    /// @brief GPU times of a recently finished frame, the frame first and its groups in the order
+    /// they opened.
+    ///
+    /// Empty without DeviceDesc::gpuTimings or where the adapter cannot measure. The values are a
+    /// few frames old. Metal only reports the whole frame.
+    virtual std::vector<GpuTiming> timings() = 0;
+    /// @brief Current memory use. Walks every resource, so do not call it for each draw.
+    virtual MemoryStats memoryStats() = 0;
     /// @brief Call when the window changes size.
     virtual void resize(uint32_t width, uint32_t height) = 0;
     /// @brief Turns waiting for vertical blank on or off.

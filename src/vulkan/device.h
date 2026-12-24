@@ -1,6 +1,7 @@
 #pragma once
 
 #include "debug_groups.h"
+#include "gpu_timer.h"
 #include "platform/iplatform.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -63,6 +64,8 @@ public:
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
     uint32_t maxSamples() const override { return std::bit_floor(m_sampleCounts); }
     const DeviceLimits& limits() const override { return m_limits; }
+    std::vector<GpuTiming> timings() override;
+    MemoryStats memoryStats() override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -166,6 +169,9 @@ private:
     template <typename Handle> void setName(VkObjectType type, Handle object, const char* name);
     void emitPushGroup(const char* name);
     void emitPopGroup();
+    bool createTimers();
+    void beginTiming();
+    void writeTimestamp(std::optional<uint32_t> query);
 
     bool init(const DeviceDesc& desc);
     bool createFrames();
@@ -222,6 +228,13 @@ private:
     bool m_vsync = true;
     bool m_headless = false;
     DebugGroups m_groups;
+    std::vector<GpuTiming> m_timings;
+    bool m_gpuTimings = false;
+    double m_millisecondsPerTick = 0.0;
+    uint64_t m_timestampMask = 0;
+    std::array<VkQueryPool, kFramesInFlight> m_queryPools{};
+    std::array<TimerSpans, kFramesInFlight> m_spans;
+    bool m_hasMemoryBudget = false;
     DeviceLimits m_limits;
     bool m_inPass = false;
     bool m_hasBc = false;

@@ -19,6 +19,18 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     STRATUS_GL_LOAD_DEBUG(PFNGLOBJECTLABELPROC, ObjectLabel)
     STRATUS_GL_LOAD_DEBUG(PFNGLPUSHDEBUGGROUPPROC, PushDebugGroup)
     STRATUS_GL_LOAD_DEBUG(PFNGLPOPDEBUGGROUPPROC, PopDebugGroup)
+    functions.GenQueries =
+        reinterpret_cast<PFNGLGENQUERIESPROC>(context.procAddress("glGenQueries"));
+    functions.DeleteQueries =
+        reinterpret_cast<PFNGLDELETEQUERIESPROC>(context.procAddress("glDeleteQueries"));
+    STRATUS_GL_LOAD_DEBUG(QueryCounterFn, QueryCounter)
+    STRATUS_GL_LOAD_DEBUG(GetQueryObjectui64vFn, GetQueryObjectui64v)
+    if (!functions.QueryCounter)
+        functions.QueryCounter =
+            reinterpret_cast<QueryCounterFn>(context.procAddress("glQueryCounterEXT"));
+    if (!functions.GetQueryObjectui64v)
+        functions.GetQueryObjectui64v = reinterpret_cast<GetQueryObjectui64vFn>(
+            context.procAddress("glGetQueryObjectui64vEXT"));
 #undef STRATUS_GL_LOAD_DEBUG
     functions.BufferStorage =
         reinterpret_cast<BufferStorageFn>(context.procAddress("glBufferStorage"));

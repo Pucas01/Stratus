@@ -111,6 +111,7 @@ bool D3D12Device::init(const DeviceDesc& desc) {
         return false;
     }
     m_validation = desc.validation;
+    m_gpuTimings = desc.gpuTimings;
     if (desc.cacheDirectory)
         m_cacheDirectory = std::filesystem::path(reinterpret_cast<const char8_t*>(desc.cacheDirectory));
 
@@ -135,6 +136,7 @@ bool D3D12Device::init(const DeviceDesc& desc) {
     if (!adapter && !check(m_factory->EnumAdapters1(0, &adapter), "EnumAdapters1")) return false;
     DXGI_ADAPTER_DESC1 info{};
     if (SUCCEEDED(adapter->GetDesc1(&info))) m_adapterName = narrow(info.Description);
+    adapter.As(&m_adapter);
     m_limits = {D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D12_REQ_TEXTURECUBE_DIMENSION,
                 D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION, kMaxUniformBytes, 16.0f};
 
@@ -183,7 +185,7 @@ bool D3D12Device::init(const DeviceDesc& desc) {
         m_vsync = desc.vsync;
         if (!createSwapchain(desc.window.window)) return false;
     }
-    return createDefaultResources();
+    return createTimers() && createDefaultResources();
 }
 
 bool D3D12Device::createRootSignatures() {

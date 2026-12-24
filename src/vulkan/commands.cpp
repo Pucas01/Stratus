@@ -106,6 +106,8 @@ CommandList* VulkanDevice::beginFrame() {
 
     m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     m_recording = true;
+    vmaSetCurrentFrameIndex(m_allocator, static_cast<uint32_t>(m_frameSerial));
+    beginTiming();
     m_target = 0;
     m_depthTarget = 0;
     m_pipeline = 0;
@@ -493,6 +495,7 @@ bool VulkanDevice::endFrame() {
     Frame& frame = m_frames[m_frameIndex];
     for (; m_groups.outside > 0; --m_groups.outside)
         emitPopGroup();
+    writeTimestamp(m_spans[m_frameIndex].close());
     m_recording = false;
     if (!m_headless) transitionImage(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if (!check(watch(vkEndCommandBuffer(frame.commands)), "vkEndCommandBuffer")) {

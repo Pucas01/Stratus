@@ -53,6 +53,7 @@ CommandList* D3D12Device::beginFrame() {
     frame.samplers.reset();
     frame.samplerTables.clear();
     frame.samplerPage = 0;
+    beginTiming();
     return this;
 }
 
@@ -62,6 +63,7 @@ bool D3D12Device::endFrame() {
     endRenderPass();
     for (; m_groups.outside > 0; --m_groups.outside)
         emitPopGroup();
+    endTiming();
     if (!m_headless)
         transition(m_list.Get(), m_backBuffers[m_backIndex].Get(),
                    D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);

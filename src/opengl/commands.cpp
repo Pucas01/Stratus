@@ -76,6 +76,7 @@ CommandList* OpenGLDevice::beginFrame() {
     m_recording = true;
     m_recorder = std::this_thread::get_id();
     ++m_frameSerial;
+    beginTiming();
     m_target = 0;
     m_depthTarget = 0;
     m_pipeline = 0;
@@ -593,6 +594,7 @@ bool OpenGLDevice::endFrame() {
     if (!m_recording) return false;
     for (; m_groups.outside > 0; --m_groups.outside)
         emitPopGroup();
+    writeTimestamp(m_spans[m_frameIndex].close());
     m_recording = false;
     const uint32_t finished = m_frameIndex;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;

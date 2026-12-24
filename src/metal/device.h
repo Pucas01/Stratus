@@ -1,6 +1,7 @@
 #pragma once
 
 #include "debug_groups.h"
+#include "gpu_timer.h"
 #include "metal/translate.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -70,6 +71,8 @@ public:
     bool supportsDepthClamp() const override { return true; }
     uint32_t maxSamples() const override;
     const DeviceLimits& limits() const override { return m_limits; }
+    std::vector<GpuTiming> timings() override;
+    MemoryStats memoryStats() override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -197,6 +200,8 @@ private:
     uint32_t m_height = 0;
     bool m_headless = false;
     DebugGroups m_groups;
+    std::vector<GpuTiming> m_timings;
+    bool m_gpuTimings = false;
     DeviceLimits m_limits;
     bool m_recording = false;
     std::shared_ptr<std::atomic<bool>> m_lost = std::make_shared<std::atomic<bool>>(false);

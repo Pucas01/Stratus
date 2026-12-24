@@ -36,6 +36,7 @@ std::unique_ptr<Device> VulkanDevice::create(const DeviceDesc& desc) {
 }
 
 bool VulkanDevice::init(const DeviceDesc& desc) {
+    m_gpuTimings = desc.gpuTimings;
     m_headless = desc.window.system == WindowSystem::None;
     m_platform = platform::createPlatform();
     const char* platformExtension =
@@ -125,6 +126,8 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
                 limits.maxImageArrayLayers, static_cast<uint32_t>(m_maxUniformRange),
                 m_maxAnisotropy};
     m_adapterName = physical.value().name;
+    m_hasMemoryBudget =
+        physical.value().enable_extension_if_present(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
     logging::info("vk", "using %s", m_adapterName.c_str());
 
     auto device = vkb::DeviceBuilder(physical.value()).build();
@@ -152,7 +155,8 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
 
     chooseDepthFormat();
 
-    return createAllocator() && createLayouts() && createFrames() && createDefaultResources() &&
+    return createAllocator() && createLayouts() && createFrames() && createTimers() &&
+           createDefaultResources() &&
            (m_headless || recreateSwapchain());
 }
 
@@ -175,6 +179,7 @@ bool VulkanDevice::createAllocator() {
     functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
     functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
     info.pVulkanFunctions = &functions;
+    if (m_hasMemoryBudget) info.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
     return check(vmaCreateAllocator(&info, &m_allocator), "vmaCreateAllocator");
 }
 
@@ -248,6 +253,8 @@ VulkanDevice::~VulkanDevice() {
         vkDestroyPipelineLayout(m_device.device, m_pipelineLayout, nullptr);
         for (VkDescriptorSetLayout layout : m_setLayouts)
             vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
+        for (VkQueryPool pool : m_queryPools)
+            vkDestroyQueryPool(m_device.device, pool, nullptr);
         vkDestroyCommandPool(m_device.device, m_uploadPool, nullptr);
         for (VkFence fence : m_idleFences)
             vkDestroyFence(m_device.device, fence, nullptr);

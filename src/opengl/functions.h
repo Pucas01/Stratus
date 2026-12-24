@@ -11,6 +11,10 @@
 #define STRATUS_GL_CALL APIENTRY
 #endif
 
+#ifndef GL_TIMESTAMP
+#define GL_TIMESTAMP 0x8E28
+#endif
+
 #include "platform/gl_context.h"
 
 #define STRATUS_GL_FUNCTIONS(X)                                                                    \
@@ -125,6 +129,9 @@ using BufferStorageFn = void(STRATUS_GL_CALL*)(GLenum target, GLsizeiptr size, c
 using ViewportIndexedfFn = void(STRATUS_GL_CALL*)(GLuint index, GLfloat x, GLfloat y, GLfloat width,
                                                   GLfloat height);
 
+using QueryCounterFn = void(STRATUS_GL_CALL*)(GLuint id, GLenum target);
+using GetQueryObjectui64vFn = void(STRATUS_GL_CALL*)(GLuint id, GLenum name, GLuint64* value);
+
 struct Functions {
 #define STRATUS_GL_MEMBER(type, name) type name = nullptr;
     STRATUS_GL_FUNCTIONS(STRATUS_GL_MEMBER)
@@ -132,6 +139,10 @@ struct Functions {
     PFNGLOBJECTLABELPROC ObjectLabel = nullptr;
     PFNGLPUSHDEBUGGROUPPROC PushDebugGroup = nullptr;
     PFNGLPOPDEBUGGROUPPROC PopDebugGroup = nullptr;
+    PFNGLGENQUERIESPROC GenQueries = nullptr;
+    PFNGLDELETEQUERIESPROC DeleteQueries = nullptr;
+    QueryCounterFn QueryCounter = nullptr;
+    GetQueryObjectui64vFn GetQueryObjectui64v = nullptr;
     BufferStorageFn BufferStorage = nullptr;
     ViewportIndexedfFn ViewportIndexedf = nullptr;
 #if !defined(__ANDROID__)

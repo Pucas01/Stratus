@@ -3,6 +3,8 @@
 #include "platform/impl/egl_context.h"
 #include "stratus/log.h"
 
+#include <map>
+#include <mutex>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
@@ -17,6 +19,9 @@
 
 namespace stratus::platform::impl {
 namespace {
+
+std::mutex s_displayMutex;
+std::map<EGLDisplay, uint32_t> s_displayUsers;
 
 constexpr EGLint kColorBits = 8;
 constexpr EGLint kHeadlessSize = 1;
@@ -89,7 +94,9 @@ bool EglContext::openDisplay(const NativeWindow& window) {
         default: break;
     }
     if (m_display == EGL_NO_DISPLAY) return fail("eglGetDisplay");
+    const std::lock_guard lock(s_displayMutex);
     if (!eglInitialize(m_display, nullptr, nullptr)) return fail("eglInitialize");
+    ++s_displayUsers[m_display];
     return true;
 }
 
@@ -218,7 +225,12 @@ EglContext::~EglContext() {
 #if !defined(__ANDROID__)
     if (m_waylandWindow) wl_egl_window_destroy(m_waylandWindow);
 #endif
-    eglTerminate(m_display);
+    const std::lock_guard lock(s_displayMutex);
+    const auto users = s_displayUsers.find(m_display);
+    if (users != s_displayUsers.end() && --users->second == 0) {
+        eglTerminate(m_display);
+        s_displayUsers.erase(users);
+    }
 }
 
 bool EglContext::makeCurrent() {
