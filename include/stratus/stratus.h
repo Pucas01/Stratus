@@ -212,7 +212,7 @@ inline constexpr uint8_t kColorAll = kColorRed | kColorGreen | kColorBlue | kCol
 
 /// @}
 /// @brief Vertex buffer slots in a pipeline.
-inline constexpr uint32_t kMaxVertexBuffers = 4;
+inline constexpr uint32_t kMaxVertexBuffers = 8;
 /// @brief Vertex attributes in a pipeline.
 inline constexpr uint32_t kMaxVertexAttributes = 16;
 /// @brief Required alignment of a storage buffer offset.
