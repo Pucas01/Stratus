@@ -33,12 +33,22 @@ ctest --test-dir build
 
 It tests it!
 
+## API docs
+
+With [Doxygen](https://www.doxygen.nl) installed, build the reference from the public headers:
+
+```sh
+cmake --build build --target docs
+```
+
+Open `build/docs/html/index.html`. Document new public API with `///` comments in the header.
+
 ## Code style
 
 - C++ code goes in the `stratus` namespace, with a sub namespace per area such as `stratus::vulkan`.
 - Functions and variables are camelCase. Private members start with `m_`, file statics with `s_`.
 - Don't prefix function names.
 - Log through `stratus::logging`.
-- Keep comments to a minimum, if your code needs a comment its probably not very readable
+- Keep comments to a minimum, if your code needs a comment its probably not very readable. Doxygen comments are the exception ofc.
 
 Layout is set by `.clang-format`. Run `cmake --build build --target format` before committing, or `format-check` to check without changing files.

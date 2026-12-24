@@ -1,0 +1,60 @@
+html {
+    --primary-color: #44617c;
+    --primary-dark-color: #2f465c;
+    --primary-light-color: #6d869e;
+    --page-background-color: #ffffff;
+    --page-foreground-color: #1c2127;
+    --page-secondary-foreground-color: #55606c;
+    --side-nav-background: #f3f5f7;
+    --separator-color: #dde2e7;
+    --code-background: #f3f5f7;
+    --fragment-background: #f3f5f7;
+    --side-nav-fixed-width: 280px;
+    --content-maxwidth: 920px;
+    --border-radius-large: 8px;
+    --border-radius-medium: 6px;
+    --border-radius-small: 4px;
+    --box-shadow: 0 0 0 1px var(--separator-color);
+}
+
+html.dark-mode {
+    --primary-color: #bfe8ff;
+    --primary-dark-color: #d9f2ff;
+    --primary-light-color: #8e9cab;
+    --page-background-color: #1c2127;
+    --page-foreground-color: #eceff2;
+    --page-secondary-foreground-color: #aab4be;
+    --side-nav-background: #181c21;
+    --separator-color: #333b45;
+    --code-background: #252b33;
+    --fragment-background: #252b33;
+    --header-background: #181c21;
+    --searchbar-background: #252b33;
+    --tablehead-background: #252b33;
+}
+
+#projectlogo img {
+    max-height: 40px;
+}
+
+.contents .hero {
+    text-align: center;
+    padding: 24px 0 8px;
+}
+
+.contents .hero img {
+    width: min(420px, 90%);
+}
+
+.contents .hero p {
+    color: var(--page-secondary-foreground-color);
+    font-size: 1.15em;
+}
+
+.header:has(+ .contents .hero) {
+    display: none;
+}
+
+#nav-path {
+    display: none;
+}

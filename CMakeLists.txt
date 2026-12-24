@@ -186,6 +186,21 @@ endif()
 
 if(PROJECT_IS_TOP_LEVEL)
     include(cmake/Format.cmake)
+    find_package(Doxygen)
+    if(DOXYGEN_FOUND)
+        FetchContent_Declare(doxygen-awesome
+            GIT_REPOSITORY https://github.com/jothepro/doxygen-awesome-css
+            GIT_TAG v2.5.0
+            GIT_SHALLOW ON
+            SOURCE_SUBDIR none)
+        FetchContent_MakeAvailable(doxygen-awesome)
+        add_custom_target(docs
+            COMMAND "${CMAKE_COMMAND}" -E make_directory build/docs
+            COMMAND "${CMAKE_COMMAND}" -E env "DOXYGEN_AWESOME=${doxygen-awesome_SOURCE_DIR}"
+                    "$<TARGET_FILE:Doxygen::doxygen>" Doxyfile
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            VERBATIM)
+    endif()
 endif()
 
 if(STRATUS_BUILD_EXAMPLES)
