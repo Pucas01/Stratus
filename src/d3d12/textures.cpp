@@ -583,9 +583,10 @@ bool D3D12Device::recordReadback(ID3D12GraphicsCommandList* list, const Texture&
                            width, height, 1,
                            static_cast<UINT>(alignUp(size_t{width} * pixel,
                                                      D3D12_TEXTURE_DATA_PITCH_ALIGNMENT))};
-        const size_t skip = texture.depth ? size_t{entry.Footprint.RowPitch} * area.y +
-                                                size_t{area.x} * pixel
-                                          : 0;
+        const size_t skip = texture.depth
+                                ? size_t{entry.Footprint.RowPitch} * static_cast<size_t>(area.y) +
+                                      static_cast<size_t>(area.x) * pixel
+                                : 0;
         readback.regions.push_back({static_cast<size_t>(entry.Offset) + skip,
                                     entry.Footprint.RowPitch, size_t{area.width} * pixel,
                                     area.height});
