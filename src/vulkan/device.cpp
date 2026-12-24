@@ -113,6 +113,8 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     if (physical.value().enable_features_if_present(anisotropy))
         m_maxAnisotropy = limits.maxSamplerAnisotropy;
     m_maxLodBias = limits.maxSamplerLodBias;
+    m_sampleCounts = limits.framebufferColorSampleCounts & limits.framebufferDepthSampleCounts &
+                     limits.framebufferStencilSampleCounts;
     m_maxUniformRange = std::min<size_t>(limits.maxUniformBufferRange, kMaxUniformBytes);
     m_adapterName = physical.value().name;
     logging::info("vk", "using %s", m_adapterName.c_str());
@@ -233,6 +235,7 @@ VulkanDevice::~VulkanDevice() {
             vkDestroyImageView(m_device.device, texture.attachmentView, nullptr);
             vkDestroyImageView(m_device.device, texture.view, nullptr);
             vmaDestroyImage(m_allocator, texture.image, texture.allocation);
+            vmaDestroyImage(m_allocator, texture.resolved, texture.resolvedAllocation);
         }
         for (auto& [id, sampler] : m_samplers)
             vkDestroySampler(m_device.device, sampler, nullptr);

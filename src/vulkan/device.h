@@ -11,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include <bit>
 #include <functional>
 #include <mutex>
 #include <shared_mutex>
@@ -59,6 +60,7 @@ public:
     bool supportsFormat(TextureFormat format) const override;
     bool supportsWireframe() const override { return m_hasWireframe; }
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
+    uint32_t maxSamples() const override { return std::bit_floor(m_sampleCounts); }
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
     CommandList* beginFrame() override;
@@ -120,6 +122,8 @@ private:
         bool renderTarget = false;
         bool depth = false;
         TextureShape shape;
+        VkImage resolved = VK_NULL_HANDLE;
+        VmaAllocation resolvedAllocation = VK_NULL_HANDLE;
     };
 
     struct Readback {
@@ -168,6 +172,11 @@ private:
     VkFormat depthFormatFor(TextureFormat format) const;
     VkImageView bindDepthStencil(TextureHandle texture, VkExtent2D extent);
     void chooseDepthFormat();
+    bool supportsSamples(const VkImageCreateInfo& info) const;
+    TextureHandle createMultisampled(const TextureShape& shape);
+    VkImageView bindResolve(TextureHandle texture);
+    bool createResolved(Texture& texture);
+    void resolveSamples(VkCommandBuffer commands, const Texture& texture);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
                                 bool staging = false);
     bool canGenerateMipmaps(VkFormat format) const;
@@ -231,6 +240,8 @@ private:
     bool m_passHasDepth = false;
     VkExtent2D m_passExtent{};
     uint32_t m_depthTarget = 0;
+    uint32_t m_resolveTarget = 0;
+    VkSampleCountFlags m_sampleCounts = VK_SAMPLE_COUNT_1_BIT;
     VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
 
     VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;

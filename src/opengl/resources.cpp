@@ -226,6 +226,8 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     m_applied = {};
     TextureShape shape;
     if (!resolveTexture(desc, "gl", shape)) return {};
+    if (!validSamples(shape.samples, sampleCounts(), "gl")) return {};
+    if (shape.samples > 1) return createMultisampled(shape);
     if (isDepth(shape.format)) {
         Texture texture{0, GL_TEXTURE_2D, 0, desc.width, desc.height, true, shape};
         m_gl.GenTextures(1, &texture.name);
@@ -304,6 +306,59 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     return {id};
 }
 
+TextureHandle OpenGLDevice::createMultisampled(const TextureShape& shape) {
+    const GLenum internal = glFormat(shape.format).internal;
+    const auto samples = static_cast<GLsizei>(shape.samples);
+    GLint most = 0;
+    m_gl.GetInternalformativ(GL_TEXTURE_2D_MULTISAMPLE, internal, GL_SAMPLES, 1, &most);
+    if (most < samples) {
+        logging::error("gl", "this adapter cannot multisample that format");
+        return {};
+    }
+
+    Texture texture{
+        0, GL_TEXTURE_2D_MULTISAMPLE, 0, shape.width, shape.height, isDepth(shape.format), shape};
+    m_gl.GenTextures(1, &texture.name);
+    m_gl.BindTexture(texture.target, texture.name);
+    m_gl.TexStorage2DMultisample(texture.target, samples, internal,
+                                 static_cast<GLsizei>(shape.width),
+                                 static_cast<GLsizei>(shape.height), GL_TRUE);
+    if (!texture.depth) {
+        m_gl.GenFramebuffers(1, &texture.framebuffer);
+        m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
+        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture.target,
+                                  texture.name, 0);
+        if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            logging::error("gl", "render target is incomplete");
+            m_gl.DeleteFramebuffers(1, &texture.framebuffer);
+            m_gl.DeleteTextures(1, &texture.name);
+            return {};
+        }
+        constexpr std::array<GLfloat, 4> kClear{};
+        m_gl.Disable(GL_SCISSOR_TEST);
+        m_gl.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        m_gl.ClearBufferfv(GL_COLOR, 0, kClear.data());
+    }
+
+    const uint32_t id = m_nextId++;
+    m_textures.emplace(id, texture);
+    return {id};
+}
+
+GLuint OpenGLDevice::resolveSamples(Texture& texture) {
+    if (texture.shape.samples == 1) return texture.name;
+    if (!texture.resolved) {
+        m_applied = {};
+        m_gl.GenTextures(1, &texture.resolved);
+        m_gl.BindTexture(GL_TEXTURE_2D, texture.resolved);
+        m_gl.TexStorage2D(GL_TEXTURE_2D, 1, glFormat(texture.shape.format).internal,
+                          static_cast<GLsizei>(texture.width),
+                          static_cast<GLsizei>(texture.height));
+    }
+    copySamples(texture, texture.resolved);
+    return texture.resolved;
+}
+
 bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
     const Scope scope(*this);
     m_applied = {};
@@ -314,6 +369,10 @@ bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
         return false;
     }
     const Texture& source = found->second;
+    if (source.shape.samples != 1) {
+        logging::error("gl", "a multisampled texture is resolved before it is read");
+        return false;
+    }
     if (pixels.size() != levelBytes(source.shape, 0)) {
         logging::error("gl", "readback buffer size does not match the texture");
         return false;
@@ -583,6 +642,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
     }
     PassLayout layout;
     if (!resolvePipelineLayout(desc, "gl", layout)) return {};
+    if (!validSamples(desc.samples, sampleCounts(), "gl")) return {};
     if (!validVertexLayout(desc)) {
         logging::error("gl", "pipeline vertex layout is invalid");
         return {};
@@ -664,6 +724,7 @@ void OpenGLDevice::destroy(TextureHandle texture) {
     if (found == m_textures.end()) return;
     m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
     m_gl.DeleteTextures(1, &found->second.name);
+    m_gl.DeleteTextures(1, &found->second.resolved);
     m_textures.erase(found);
 }
 

@@ -135,6 +135,7 @@ TextureHandle MetalDevice::createTexture(const TextureDesc& desc) {
         logging::error("metal", "texture format is not supported by this adapter");
         return {};
     }
+    if (!validSamples(shape.samples, sampleCounts(), "metal")) return {};
     if (desc.generateMipmaps && shape.format == TextureFormat::R32F) {
         logging::error("metal", "mipmaps cannot be generated for this format");
         return {};
@@ -142,7 +143,10 @@ TextureHandle MetalDevice::createTexture(const TextureDesc& desc) {
 
     const bool array = desc.type == TextureType::Texture2DArray;
     const auto info = own(MTL::TextureDescriptor::alloc()->init());
-    info->setTextureType(array ? MTL::TextureType2DArray : MTL::TextureType2D);
+    info->setTextureType(shape.samples > 1 ? MTL::TextureType2DMultisample
+                         : array           ? MTL::TextureType2DArray
+                                           : MTL::TextureType2D);
+    info->setSampleCount(shape.samples);
     info->setPixelFormat(pixelFormat(shape.format));
     info->setWidth(shape.width);
     info->setHeight(shape.height);
@@ -166,7 +170,8 @@ TextureHandle MetalDevice::createTexture(const TextureDesc& desc) {
     texture.depth = isDepth(shape.format);
     texture.shape = shape;
 
-    if (!texture.depth) {
+    if (!texture.depth && shape.samples > 1 && !clearSamples(texture.handle.get())) return {};
+    if (!texture.depth && shape.samples == 1) {
         const uint32_t levels = desc.generateMipmaps ? 1 : shape.levels;
         const size_t expected = textureDataBytes(shape, levels);
         const auto staging = own(m_device->newBuffer(expected, MTL::ResourceStorageModeShared));
@@ -279,6 +284,8 @@ bool MetalDevice::blit(const BlitDesc& desc) {
 
     MTL::RenderPipelineState* state = blitPipeline(output->pixelFormat());
     if (!state) return false;
+    MTL::Texture* pixels = resolveSamples(source->second);
+    if (!pixels) return false;
     const auto width = static_cast<float>(input.shape.width);
     const auto height = static_cast<float>(input.shape.height);
     std::array<float, 4> area{
@@ -313,7 +320,7 @@ bool MetalDevice::blit(const BlitDesc& desc) {
                                        static_cast<double>(to.width),
                                        static_cast<double>(to.height), 0.0, 1.0});
     encoder->setVertexBytes(area.data(), sizeof(area), 0);
-    encoder->setFragmentTexture(input.handle.get(), 0);
+    encoder->setFragmentTexture(pixels, 0);
     encoder->setFragmentSamplerState(sampler.get(), 0);
     encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger{0}, NS::UInteger{3});
     encoder->endEncoding();

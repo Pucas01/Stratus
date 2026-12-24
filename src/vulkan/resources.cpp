@@ -63,6 +63,7 @@ VkFormat vertexFormat(VertexFormat format) {
         case VertexFormat::Float4: return VK_FORMAT_R32G32B32A32_SFLOAT;
         case VertexFormat::UByte4Norm: return VK_FORMAT_R8G8B8A8_UNORM;
         case VertexFormat::UInt: return VK_FORMAT_R32_UINT;
+        case VertexFormat::Byte4Norm: return VK_FORMAT_R8G8B8A8_SNORM;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -218,6 +219,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
 
     PassLayout layout;
     if (!resolvePipelineLayout(desc, "vk", layout)) return {};
+    if (!validSamples(desc.samples, m_sampleCounts, "vk")) return {};
     if (!desc.extraTargets.empty() && !m_hasIndependentBlend) {
         logging::error("vk", "this adapter cannot use several color targets");
         return {};
@@ -272,7 +274,7 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
 
     VkPipelineMultisampleStateCreateInfo multisample{};
     multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    multisample.rasterizationSamples = static_cast<VkSampleCountFlagBits>(desc.samples);
 
     const auto attachment = [](const BlendState& state, uint8_t writeMask) {
         VkPipelineColorBlendAttachmentState result{};

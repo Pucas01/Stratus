@@ -163,6 +163,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
     VkImageView view = VK_NULL_HANDLE;
     VkExtent2D extent = m_swapchain.extent;
     m_target = 0;
+    m_resolveTarget = 0;
     m_extraTargets = {};
     PassLayout layout;
     std::array<VkImageView, kMaxColorTargets> views{};
@@ -177,6 +178,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
                     !extra->second.depth &&
                     extra->second.extent.width == found->second.extent.width &&
                     extra->second.extent.height == found->second.extent.height &&
+                    extra->second.shape.samples == found->second.shape.samples &&
                     desc.extraTargets[i].id != desc.target.id;
             for (size_t j = 0; valid && j < i; ++j)
                 valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
@@ -194,6 +196,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         layout.window = false;
         layout.colors[0] = found->second.shape.format;
+        layout.samples = found->second.shape.samples;
         for (const TextureHandle handle : desc.extraTargets) {
             const Texture& extra = m_textures.at(handle.id);
             transitionTarget(commands, extra.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -226,6 +229,12 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         color.clearValue.color = {
             {desc.clearColor.r, desc.clearColor.g, desc.clearColor.b, desc.clearColor.a}};
+    }
+
+    if (const VkImageView resolved = bindResolve(desc.resolveTarget)) {
+        colors[0].resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        colors[0].resolveImageView = resolved;
+        colors[0].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     }
 
     VkRenderingInfo rendering{};
@@ -302,6 +311,7 @@ void VulkanDevice::endRenderPass() {
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     release(m_target);
+    release(m_resolveTarget);
     for (const uint32_t id : m_extraTargets)
         release(id);
     const auto depth = m_textures.find(m_depthTarget);
@@ -311,9 +321,26 @@ void VulkanDevice::endRenderPass() {
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         depthAspects(depthFormatFor(depth->second.shape.format)));
     m_target = 0;
+    m_resolveTarget = 0;
     m_extraTargets = {};
     m_depthTarget = 0;
     m_dirtyGroups[kTextureGroup] = true;
+}
+
+VkImageView VulkanDevice::bindResolve(TextureHandle texture) {
+    if (!texture) return VK_NULL_HANDLE;
+    const auto source = m_textures.find(m_target);
+    const auto target = m_textures.find(texture.id);
+    if (source == m_textures.end() || target == m_textures.end() || !target->second.renderTarget) {
+        logging::error("vk", "samples are resolved from one render target into another");
+        return VK_NULL_HANDLE;
+    }
+    if (!canResolve(source->second.shape, target->second.shape, "vk")) return VK_NULL_HANDLE;
+    transitionTarget(m_frames[m_frameIndex].commands, target->second.image,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    m_resolveTarget = texture.id;
+    return target->second.view;
 }
 
 VkImageView VulkanDevice::bindDepthStencil(TextureHandle texture, VkExtent2D extent) {
@@ -323,6 +350,12 @@ VkImageView VulkanDevice::bindDepthStencil(TextureHandle texture, VkExtent2D ext
         found->second.extent.width != extent.width ||
         found->second.extent.height != extent.height) {
         logging::error("vk", "depth texture is missing or does not match the target size");
+        return VK_NULL_HANDLE;
+    }
+
+    const uint32_t samples = m_target ? m_textures.at(m_target).shape.samples : 1;
+    if (found->second.shape.samples != samples) {
+        logging::error("vk", "depth texture has other samples than the target");
         return VK_NULL_HANDLE;
     }
 
@@ -390,7 +423,7 @@ void VulkanDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t 
 }
 
 bool VulkanDevice::isTarget(uint32_t texture) const {
-    return texture != 0 && (texture == m_target ||
+    return texture != 0 && (texture == m_target || texture == m_resolveTarget ||
                             std::ranges::find(m_extraTargets, texture) != m_extraTargets.end());
 }
 

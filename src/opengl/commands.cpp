@@ -92,6 +92,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     uint32_t width = m_width;
     uint32_t height = m_height;
     m_target = 0;
+    m_resolveTarget = 0;
     m_extraTargets = {};
     PassLayout layout;
 
@@ -104,6 +105,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
             valid = extra != m_textures.end() && extra->second.framebuffer &&
                     extra->second.width == found->second.width &&
                     extra->second.height == found->second.height &&
+                    extra->second.shape.samples == found->second.shape.samples &&
                     desc.extraTargets[i].id != desc.target.id;
             for (size_t j = 0; valid && j < i; ++j)
                 valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
@@ -120,6 +122,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
         height = found->second.height;
         layout.window = false;
         layout.colors[0] = found->second.shape.format;
+        layout.samples = found->second.shape.samples;
         for (const TextureHandle handle : desc.extraTargets) {
             const Texture& extra = m_textures.at(handle.id);
             m_extraTargets[layout.colorCount - 1] = handle.id;
@@ -144,8 +147,8 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
             if (used) buffers[i] = GL_COLOR_ATTACHMENT0 + i;
             if (i == 0) continue;
             const GLuint name = used ? m_textures.at(m_extraTargets[i - 1]).name : 0;
-            m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, name,
-                                      0);
+            m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
+                                      found->second.target, name, 0);
         }
         m_gl.DrawBuffers(static_cast<GLsizei>(layout.colorCount), buffers.data());
     }
@@ -156,6 +159,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
             m_gl.Disable(GL_FRAMEBUFFER_SRGB);
     }
     attachDepthStencil(desc.depthStencil, width, height);
+    attachResolve(desc.resolveTarget);
     if (m_passHasDepth) {
         layout.hasDepth = true;
         layout.depth = m_textures.at(m_depthTarget).shape.format;
@@ -180,6 +184,35 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     setViewport({.width = static_cast<float>(width), .height = static_cast<float>(height)});
     m_gl.Enable(GL_SCISSOR_TEST);
     setScissor({0, 0, width, height});
+}
+
+void OpenGLDevice::attachResolve(TextureHandle texture) {
+    if (!texture) return;
+    const auto source = m_textures.find(m_target);
+    const auto target = m_textures.find(texture.id);
+    if (source == m_textures.end() || target == m_textures.end() || !target->second.framebuffer) {
+        logging::error("gl", "samples are resolved from one render target into another");
+        return;
+    }
+    if (canResolve(source->second.shape, target->second.shape, "gl")) m_resolveTarget = texture.id;
+}
+
+void OpenGLDevice::copySamples(const Texture& source, GLuint target) {
+    const auto width = static_cast<GLint>(source.width);
+    const auto height = static_cast<GLint>(source.height);
+    m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_copyFramebuffers[0]);
+    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, source.target, source.name,
+                              0);
+    m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_copyFramebuffers[1]);
+    m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+
+    m_gl.Disable(GL_SCISSOR_TEST);
+    if (!m_es) m_gl.Enable(GL_FRAMEBUFFER_SRGB);
+    m_gl.BlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (!m_es) m_gl.Disable(GL_FRAMEBUFFER_SRGB);
+
+    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
 }
 
 bool OpenGLDevice::generateMipmaps(TextureHandle texture) {
@@ -219,6 +252,7 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
     Rect from;
     Rect to;
     if (!resolveBlit(desc, input.shape, outputShape, "gl", from, to)) return false;
+    const GLuint pixels = resolveSamples(source->second);
 
     const GLenum attachment = !input.depth ? GL_COLOR_ATTACHMENT0
                               : input.shape.format == TextureFormat::Depth32F
@@ -230,7 +264,7 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
                                 : GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
     m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_copyFramebuffers[0]);
-    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, input.name, 0);
+    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, pixels, 0);
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, window ? m_framebuffer : m_copyFramebuffers[1]);
     if (!window)
         m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D,
@@ -271,8 +305,13 @@ void OpenGLDevice::setScissor(const Rect& scissor) {
 void OpenGLDevice::endRenderPass() {
     const Scope scope(*this);
     m_inPass = false;
+    const auto source = m_textures.find(m_target);
+    const auto resolved = m_textures.find(m_resolveTarget);
+    if (source != m_textures.end() && resolved != m_textures.end())
+        copySamples(source->second, resolved->second.name);
     if (!m_es) m_gl.Disable(GL_FRAMEBUFFER_SRGB);
     m_target = 0;
+    m_resolveTarget = 0;
     m_extraTargets = {};
     m_depthTarget = 0;
 }
@@ -334,7 +373,7 @@ void OpenGLDevice::setConstants(std::span<const std::byte> data) {
 }
 
 bool OpenGLDevice::isTarget(uint32_t texture) const {
-    return texture != 0 && (texture == m_target ||
+    return texture != 0 && (texture == m_target || texture == m_resolveTarget ||
                             std::ranges::find(m_extraTargets, texture) != m_extraTargets.end());
 }
 
@@ -343,7 +382,7 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
         const SamplerBinding& binding = pipeline.samplers[unit];
         auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
         if (texture == m_textures.end() || isTarget(texture->first) ||
-            texture->first == m_depthTarget)
+            texture->first == m_depthTarget || texture->second.shape.samples != 1)
             texture =
                 m_textures.find(binding.array ? m_defaultTextureArray.id : m_defaultTexture.id);
         auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
@@ -445,7 +484,9 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
         if (m_applied.attributes[location] == wanted) continue;
         m_applied.attributes[location] = wanted;
 
-        const bool bytes = attribute.format == VertexFormat::UByte4Norm;
+        const bool isSigned = attribute.format == VertexFormat::Byte4Norm;
+        const bool bytes = isSigned || attribute.format == VertexFormat::UByte4Norm;
+        const GLenum type = isSigned ? GL_BYTE : bytes ? GL_UNSIGNED_BYTE : GL_FLOAT;
         m_gl.BindBuffer(GL_ARRAY_BUFFER, wanted.buffer);
         if (attribute.format == VertexFormat::UInt)
             m_gl.VertexAttribIPointer(location, 1, GL_UNSIGNED_INT,
@@ -453,9 +494,8 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
                                       reinterpret_cast<const void*>(offset));
         else
             m_gl.VertexAttribPointer(
-                location, componentCount(attribute.format), bytes ? GL_UNSIGNED_BYTE : GL_FLOAT,
-                bytes ? GL_TRUE : GL_FALSE, static_cast<GLsizei>(layout.stride),
-                reinterpret_cast<const void*>(offset));
+                location, componentCount(attribute.format), type, bytes ? GL_TRUE : GL_FALSE,
+                static_cast<GLsizei>(layout.stride), reinterpret_cast<const void*>(offset));
         m_gl.VertexAttribDivisor(location, layout.perInstance ? 1 : 0);
     }
 

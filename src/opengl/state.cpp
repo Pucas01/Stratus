@@ -86,12 +86,18 @@ void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uin
     else if (texture)
         logging::error("gl", "depth texture is missing or does not match the target size");
 
+    const uint32_t samples = m_target ? m_textures.at(m_target).shape.samples : 1;
+    if (name && found->second.shape.samples != samples) {
+        logging::error("gl", "depth texture has other samples than the target");
+        name = 0;
+    }
+
     m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
     if (name) {
         const GLenum attachment = found->second.shape.format == TextureFormat::Depth32F
                                       ? GL_DEPTH_ATTACHMENT
                                       : GL_DEPTH_STENCIL_ATTACHMENT;
-        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, name, 0);
+        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, attachment, found->second.target, name, 0);
     }
     m_passHasDepth = name != 0;
     m_depthTarget = name ? texture.id : 0;

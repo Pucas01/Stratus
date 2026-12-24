@@ -81,6 +81,7 @@
     X(PFNGLGENVERTEXARRAYSPROC, GenVertexArrays)                                                   \
     X(PFNGLGETFLOATVPROC, GetFloatv)                                                               \
     X(PFNGLGETINTEGERVPROC, GetIntegerv)                                                           \
+    X(PFNGLGETINTERNALFORMATIVPROC, GetInternalformativ)                                           \
     X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)                                               \
     X(PFNGLGETPROGRAMIVPROC, GetProgramiv)                                                         \
     X(PFNGLGETSHADERINFOLOGPROC, GetShaderInfoLog)                                                 \
@@ -102,6 +103,7 @@
     X(PFNGLSTENCILMASKPROC, StencilMask)                                                           \
     X(PFNGLSTENCILFUNCPROC, StencilFunc)                                                           \
     X(PFNGLTEXSTORAGE2DPROC, TexStorage2D)                                                         \
+    X(PFNGLTEXSTORAGE2DMULTISAMPLEPROC, TexStorage2DMultisample)                                   \
     X(PFNGLTEXSTORAGE3DPROC, TexStorage3D)                                                         \
     X(PFNGLTEXPARAMETERIPROC, TexParameteri)                                                       \
     X(PFNGLTEXSUBIMAGE2DPROC, TexSubImage2D)                                                       \
