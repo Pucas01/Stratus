@@ -11,12 +11,7 @@ option(STRATUS_IMGUI "Build the Dear ImGui renderer" ${PROJECT_IS_TOP_LEVEL})
 
 option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    set(slang_default OFF)
-else()
-    set(slang_default ON)
-endif()
-option(STRATUS_SLANG "Compile shader source at runtime with Slang" ${slang_default})
+option(STRATUS_SLANG "Compile shader source at runtime with Slang" ON)
 
 if(APPLE)
     set(STRATUS_OPENGL OFF)

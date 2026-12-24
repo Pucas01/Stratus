@@ -83,7 +83,11 @@ bool MetalDevice::supportsFormat(TextureFormat format) const {
     const AutoreleasePool pool;
     if (isAstc(format) || format == TextureFormat::RGB565)
         return m_device->supportsFamily(MTL::GPUFamilyApple2);
-    if (isCompressed(format)) return m_device->supportsBCTextureCompression();
+    if (isCompressed(format)) {
+        if (__builtin_available(macOS 11.0, iOS 16.4, *))
+            return m_device->supportsBCTextureCompression();
+        return false;
+    }
     return true;
 }
 
