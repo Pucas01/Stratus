@@ -11,52 +11,64 @@ option(STRATUS_IMGUI "Build the Dear ImGui renderer" ${PROJECT_IS_TOP_LEVEL})
 
 option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
 
-if(APPLE)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(slang_default OFF)
 else()
     set(slang_default ON)
 endif()
 option(STRATUS_SLANG "Compile shader source at runtime with Slang" ${slang_default})
 
+if(APPLE)
+    set(STRATUS_OPENGL OFF)
+endif()
+
 find_package(Threads REQUIRED)
 
 include(FetchContent)
-if(NOT TARGET Vulkan::Headers)
-    FetchContent_Declare(Vulkan-Headers
-        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers
+if(APPLE)
+    FetchContent_Declare(metal-cpp
+        GIT_REPOSITORY https://github.com/apple/metal-cpp
+        GIT_TAG release/metal-cpp_macOS26_iOS26
+        GIT_SHALLOW ON)
+    FetchContent_MakeAvailable(metal-cpp)
+else()
+    if(NOT TARGET Vulkan::Headers)
+        FetchContent_Declare(Vulkan-Headers
+            GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers
+            GIT_TAG vulkan-sdk-1.4.363.0
+            GIT_SHALLOW ON
+            SYSTEM)
+        FetchContent_MakeAvailable(Vulkan-Headers)
+    endif()
+
+    set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
+    set(VOLK_NAMESPACE ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(volk
+        GIT_REPOSITORY https://github.com/zeux/volk
         GIT_TAG vulkan-sdk-1.4.363.0
         GIT_SHALLOW ON
         SYSTEM)
-    FetchContent_MakeAvailable(Vulkan-Headers)
+    FetchContent_MakeAvailable(volk)
+    target_link_libraries(volk PUBLIC Vulkan::Headers)
+
+    set(VK_BOOTSTRAP_POSITION_INDEPENDENT_CODE ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(vk-bootstrap
+        GIT_REPOSITORY https://github.com/charles-lunarg/vk-bootstrap
+        GIT_TAG v1.4.363
+        GIT_SHALLOW ON)
+    FetchContent_Declare(VulkanMemoryAllocator
+        GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
+        GIT_TAG v3.3.0
+        GIT_SHALLOW ON
+        SYSTEM)
+    FetchContent_MakeAvailable(vk-bootstrap VulkanMemoryAllocator)
 endif()
 
-set(VOLK_PULL_IN_VULKAN OFF CACHE BOOL "" FORCE)
-set(VOLK_NAMESPACE ON CACHE BOOL "" FORCE)
-FetchContent_Declare(volk
-    GIT_REPOSITORY https://github.com/zeux/volk
-    GIT_TAG vulkan-sdk-1.4.363.0
-    GIT_SHALLOW ON
-    SYSTEM)
-FetchContent_MakeAvailable(volk)
-target_link_libraries(volk PUBLIC Vulkan::Headers)
-
-set(VK_BOOTSTRAP_POSITION_INDEPENDENT_CODE ON CACHE BOOL "" FORCE)
-FetchContent_Declare(vk-bootstrap
-    GIT_REPOSITORY https://github.com/charles-lunarg/vk-bootstrap
-    GIT_TAG v1.4.363
-    GIT_SHALLOW ON)
-FetchContent_Declare(VulkanMemoryAllocator
-    GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
-    GIT_TAG v3.3.0
-    GIT_SHALLOW ON
-    SYSTEM)
-FetchContent_MakeAvailable(vk-bootstrap VulkanMemoryAllocator)
-
-if(STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl)
+if((STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl) OR (APPLE AND NOT TARGET spirv-cross-msl))
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_HLSL OFF CACHE BOOL "" FORCE)
-    set(SPIRV_CROSS_ENABLE_MSL OFF CACHE BOOL "" FORCE)
+    set(SPIRV_CROSS_ENABLE_MSL ${APPLE} CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_CPP OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_REFLECT OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_C_API OFF CACHE BOOL "" FORCE)
@@ -70,7 +82,9 @@ if(STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl)
     FetchContent_MakeAvailable(SPIRV-Cross)
 endif()
 
-if(WIN32)
+if(APPLE)
+    set(STRATUS_PLATFORM apple)
+elseif(WIN32)
     set(STRATUS_PLATFORM windows)
 elseif(ANDROID)
     set(STRATUS_PLATFORM android)
@@ -84,23 +98,38 @@ add_library(stratus STATIC
     src/device.cpp
     src/log.cpp
     src/shader/compiler.cpp
-    src/texture_format.cpp
-    src/platform/platform_factory.cpp
-    src/platform/impl/platform_${STRATUS_PLATFORM}.cpp
-    src/vulkan/allocator.cpp
-    src/vulkan/bindings.cpp
-    src/vulkan/commands.cpp
-    src/vulkan/device.cpp
-    src/vulkan/resources.cpp
-    src/vulkan/swapchain.cpp
-    src/vulkan/textures.cpp)
+    src/texture_format.cpp)
 add_library(stratus::stratus ALIAS stratus)
 
 target_include_directories(stratus PUBLIC include PRIVATE src)
-target_link_libraries(stratus PRIVATE volk::volk vk-bootstrap::vk-bootstrap
-    GPUOpen::VulkanMemoryAllocator)
-target_compile_definitions(stratus PRIVATE
-    VK_NO_PROTOTYPES VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
+if(APPLE)
+    target_sources(stratus PRIVATE
+        src/metal/commands.cpp
+        src/metal/device.cpp
+        src/metal/implementation.cpp
+        src/metal/resources.cpp
+        src/metal/textures.cpp
+        src/metal/translate.cpp)
+    target_compile_definitions(stratus PRIVATE STRATUS_HAS_METAL)
+    target_include_directories(stratus SYSTEM PRIVATE "${metal-cpp_SOURCE_DIR}")
+    target_link_libraries(stratus PRIVATE spirv-cross-msl "-framework Foundation"
+        "-framework Metal" "-framework QuartzCore")
+else()
+    target_sources(stratus PRIVATE
+        src/platform/platform_factory.cpp
+        src/platform/impl/platform_${STRATUS_PLATFORM}.cpp
+        src/vulkan/allocator.cpp
+        src/vulkan/bindings.cpp
+        src/vulkan/commands.cpp
+        src/vulkan/device.cpp
+        src/vulkan/resources.cpp
+        src/vulkan/swapchain.cpp
+        src/vulkan/textures.cpp)
+    target_compile_definitions(stratus PRIVATE STRATUS_HAS_VULKAN
+        VK_NO_PROTOTYPES VMA_STATIC_VULKAN_FUNCTIONS=0 VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
+    target_link_libraries(stratus PRIVATE volk::volk vk-bootstrap::vk-bootstrap
+        GPUOpen::VulkanMemoryAllocator)
+endif()
 
 include(cmake/Slang.cmake)
 target_compile_definitions(stratus PRIVATE STRATUS_SLANG_VERSION="${STRATUS_SLANG_VERSION}")
@@ -239,7 +268,11 @@ if(STRATUS_BUILD_EXAMPLES)
         endif()
     endif()
 
-    set(test_backends vulkan)
+    if(APPLE)
+        set(test_backends metal)
+    else()
+        set(test_backends vulkan)
+    endif()
     if(STRATUS_OPENGL)
         list(APPEND test_backends opengl)
         if(NOT STRATUS_PLATFORM STREQUAL windows)

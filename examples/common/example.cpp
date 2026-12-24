@@ -1,6 +1,9 @@
 #include "example.h"
 
 #include <SDL3/SDL.h>
+#if defined(SDL_PLATFORM_APPLE)
+#include <SDL3/SDL_metal.h>
+#endif
 #include <stratus/log.h>
 
 #include <cstdlib>
@@ -16,6 +19,9 @@ stratus::NativeWindow nativeWindow(SDL_Window* window) {
 #if defined(SDL_PLATFORM_WIN32)
     return {stratus::WindowSystem::Win32, pointer(SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER),
             pointer(SDL_PROP_WINDOW_WIN32_HWND_POINTER)};
+#elif defined(SDL_PLATFORM_APPLE)
+    return {stratus::WindowSystem::MetalLayer, nullptr,
+            SDL_Metal_GetLayer(SDL_Metal_CreateView(window))};
 #elif defined(SDL_PLATFORM_ANDROID)
     return {stratus::WindowSystem::Android, nullptr,
             pointer(SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER)};
@@ -55,7 +61,11 @@ constexpr float kMsPerSecond = 1000.0f;
 struct Options {
     int frameLimit = 0;
     bool validation = false;
+#if defined(SDL_PLATFORM_APPLE)
+    stratus::Backend backend = stratus::Backend::Metal;
+#else
     stratus::Backend backend = stratus::Backend::Vulkan;
+#endif
 };
 
 Options parse(int argc, char** argv) {

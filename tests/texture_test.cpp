@@ -189,7 +189,8 @@ void testMipLevels(Context& context) {
     context.expect(sharp && matches(sample(context, texture, sharp, {kImplicitLod, 1.0f}), kRed),
                    "anisotropic sampling is wrong");
 
-    if (std::strcmp(context.backend, "opengles") != 0) {
+    if (std::strcmp(context.backend, "opengles") != 0 &&
+        std::strcmp(context.backend, "metal") != 0) {
         stratus::SamplerDesc biased = nearest;
         biased.lodBias = 1.0f;
         const auto blurry = context.device.createSampler(biased);
@@ -1056,7 +1057,11 @@ struct Case {
 };
 
 const std::vector<Case> kCases{
+#if defined(__APPLE__)
+    {stratus::Backend::Metal, "metal"},
+#else
     {stratus::Backend::Vulkan, "vulkan"},
+#endif
 #if defined(STRATUS_HAS_OPENGL)
     {stratus::Backend::OpenGL, "opengl"},
 #if !defined(_WIN32)

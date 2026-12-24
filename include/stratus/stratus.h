@@ -12,6 +12,7 @@ enum class Backend {
     Vulkan,
     OpenGL,
     OpenGLES,
+    Metal,
 };
 
 enum class ShaderStage {

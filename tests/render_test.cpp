@@ -816,7 +816,11 @@ struct Case {
 };
 
 const std::vector<Case> kCases{
+#if defined(__APPLE__)
+    {stratus::Backend::Metal, "metal"},
+#else
     {stratus::Backend::Vulkan, "vulkan"},
+#endif
 #if defined(STRATUS_HAS_OPENGL)
     {stratus::Backend::OpenGL, "opengl"},
 #if !defined(_WIN32)
