@@ -119,12 +119,22 @@ MTL::RenderPipelineState* MetalDevice::blitPipeline(MTL::PixelFormat format) {
     return m_blitPipelines.emplace(key, std::move(state)).first->second.get();
 }
 
-bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record) {
+bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record,
+                             bool wait) {
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     MTL::BlitCommandEncoder* encoder = commands->blitCommandEncoder();
     if (!check(encoder, nullptr, "blitCommandEncoder")) return false;
     record(encoder);
     encoder->endEncoding();
+    if (!wait) {
+        const MTL::HandlerFunction report = [](MTL::CommandBuffer* done) {
+            if (done->status() == MTL::CommandBufferStatusError)
+                check(static_cast<MTL::CommandBuffer*>(nullptr), done->error(), "upload");
+        };
+        commands->addCompletedHandler(report);
+        commands->commit();
+        return true;
+    }
     commands->commit();
     commands->waitUntilCompleted();
     return check(commands->status() == MTL::CommandBufferStatusCompleted ? commands : nullptr,
@@ -366,10 +376,10 @@ bool MetalDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels
 
     const auto buffer = own(m_device->newBuffer(expected, MTL::ResourceStorageModeShared));
     if (!check(buffer.get(), nullptr, "newBuffer")) return false;
-    if (!submitOnce([&](MTL::BlitCommandEncoder* encoder) {
-            recordReadback(encoder, found->second, buffer.get(), areas);
-        }))
-        return false;
+    const auto record = [&](MTL::BlitCommandEncoder* encoder) {
+        recordReadback(encoder, found->second, buffer.get(), areas);
+    };
+    if (!submitOnce(record, true)) return false;
     std::memcpy(pixels.data(), buffer->contents(), expected);
     return true;
 }

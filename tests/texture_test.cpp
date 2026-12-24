@@ -658,6 +658,19 @@ void testDepthBias(Context& context) {
     context.device.destroy(depth);
 }
 
+void testDestroyAfterUpload(Context& context) {
+    const std::vector<std::byte> pixels(512 * 512 * 4);
+    for (int i = 0; i < 32; ++i) {
+        stratus::CommandList* commands = context.device.beginFrame();
+        if (!commands) return;
+        context.device.endFrame();
+        const auto texture =
+            context.device.createTexture({.width = 512, .height = 512, .data = pixels});
+        context.expect(static_cast<bool>(texture), "could not upload between frames");
+        context.device.destroy(texture);
+    }
+}
+
 void testStageLinking(Context& context) {
     const auto vertex = testing::loadShader(context.device, stratus::ShaderStage::Vertex,
                                             "test_link.vert.spv", "vsMain");
@@ -1252,6 +1265,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testFloatDepth(context);
     testDepthBias(context);
     testStageLinking(context);
+    testDestroyAfterUpload(context);
     testSwizzle(context);
     testBlit(context);
     testReadback(context);

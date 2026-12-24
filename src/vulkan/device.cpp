@@ -175,11 +175,6 @@ bool VulkanDevice::createFrames() {
     uploadInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
     uploadInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
     uploadInfo.queueFamilyIndex = m_graphicsFamily;
-    VkFenceCreateInfo uploadFence{};
-    uploadFence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    if (!check(vkCreateFence(m_device.device, &uploadFence, nullptr, &m_uploadFence),
-               "vkCreateFence"))
-        return false;
     if (!check(vkCreateCommandPool(m_device.device, &uploadInfo, nullptr, &m_uploadPool),
                "vkCreateCommandPool"))
         return false;
@@ -221,8 +216,11 @@ bool VulkanDevice::createFrames() {
 VulkanDevice::~VulkanDevice() {
     if (m_device.device) {
         vkDeviceWaitIdle(m_device.device);
+        collectUploads();
         for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
             releaseRetired(frame);
+        for (const std::function<void()>& release : m_retiredOutsideFrame)
+            release();
         for (auto& [id, readback] : m_readbacks)
             vmaDestroyBuffer(m_allocator, readback.buffer, readback.allocation);
         for (auto& [id, pipeline] : m_pipelines)
@@ -243,7 +241,8 @@ VulkanDevice::~VulkanDevice() {
         for (VkDescriptorSetLayout layout : m_setLayouts)
             vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
         vkDestroyCommandPool(m_device.device, m_uploadPool, nullptr);
-        vkDestroyFence(m_device.device, m_uploadFence, nullptr);
+        for (VkFence fence : m_idleFences)
+            vkDestroyFence(m_device.device, fence, nullptr);
         if (m_allocator) vmaDestroyAllocator(m_allocator);
         for (Frame& frame : m_frames) {
             for (VkDescriptorPool pool : frame.descriptorPools)
@@ -266,13 +265,18 @@ void VulkanDevice::waitIdle() {
         const std::lock_guard queue(m_queueMutex);
         vkDeviceWaitIdle(m_device.device);
     }
+    collectUploads();
     for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
         if (!m_recording || frame != m_frameIndex) releaseRetired(frame);
+    for (const std::function<void()>& release : m_retiredOutsideFrame)
+        release();
+    m_retiredOutsideFrame.clear();
 }
 
 void VulkanDevice::retire(std::function<void()> release) {
-    const uint32_t previous = (m_frameIndex + kFramesInFlight - 1) % kFramesInFlight;
-    m_retired[m_recording ? m_frameIndex : previous].push_back(std::move(release));
+    std::vector<std::function<void()>>& list =
+        m_recording ? m_retired[m_frameIndex] : m_retiredOutsideFrame;
+    list.push_back(std::move(release));
     m_dirtyGroups.fill(true);
 }
 

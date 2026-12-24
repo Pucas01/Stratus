@@ -112,49 +112,83 @@ VkFormat VulkanDevice::depthFormatFor(TextureFormat format) const {
     return format == TextureFormat::DepthStencil ? m_depthFormat : textureFormat(format);
 }
 
-bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record) {
+void VulkanDevice::collectUploads() {
     const std::lock_guard upload(m_uploadMutex);
+    std::erase_if(m_uploads, [this](Upload& entry) {
+        if (vkGetFenceStatus(m_device.device, entry.fence) != VK_SUCCESS) return false;
+        vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &entry.commands);
+        if (entry.release) entry.release();
+        m_idleFences.push_back(entry.fence);
+        return true;
+    });
+}
+
+bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record,
+                              std::function<void()> release, bool wait) {
+    collectUploads();
+    const std::lock_guard upload(m_uploadMutex);
+    Upload entry;
+    entry.release = std::move(release);
+    const auto discard = [&] {
+        if (entry.commands)
+            vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &entry.commands);
+        if (entry.fence) m_idleFences.push_back(entry.fence);
+        if (entry.release) entry.release();
+        return false;
+    };
+
     VkCommandBufferAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     allocateInfo.commandPool = m_uploadPool;
     allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     allocateInfo.commandBufferCount = 1;
-    VkCommandBuffer commands = VK_NULL_HANDLE;
-    if (!check(vkAllocateCommandBuffers(m_device.device, &allocateInfo, &commands),
+    if (!check(vkAllocateCommandBuffers(m_device.device, &allocateInfo, &entry.commands),
                "vkAllocateCommandBuffers"))
-        return false;
+        return discard();
+
+    if (!m_idleFences.empty()) {
+        entry.fence = m_idleFences.back();
+        m_idleFences.pop_back();
+        if (!check(vkResetFences(m_device.device, 1, &entry.fence), "vkResetFences"))
+            return discard();
+    } else {
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (!check(vkCreateFence(m_device.device, &fenceInfo, nullptr, &entry.fence),
+                   "vkCreateFence"))
+            return discard();
+    }
 
     VkCommandBufferBeginInfo beginInfo{};
     beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    bool ok = check(vkBeginCommandBuffer(commands, &beginInfo), "vkBeginCommandBuffer");
-    if (ok) {
-        record(commands);
+    if (!check(vkBeginCommandBuffer(entry.commands, &beginInfo), "vkBeginCommandBuffer"))
+        return discard();
+    record(entry.commands);
+    if (!check(vkEndCommandBuffer(entry.commands), "vkEndCommandBuffer")) return discard();
 
-        VkCommandBufferSubmitInfo commandInfo{};
-        commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
-        commandInfo.commandBuffer = commands;
-        VkSubmitInfo2 submit{};
-        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-        submit.commandBufferInfoCount = 1;
-        submit.pCommandBufferInfos = &commandInfo;
-        ok = check(vkEndCommandBuffer(commands), "vkEndCommandBuffer") &&
-             check(vkResetFences(m_device.device, 1, &m_uploadFence), "vkResetFences");
-        if (ok) {
-            const std::lock_guard queue(m_queueMutex);
-            ok =
-                check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, m_uploadFence), "vkQueueSubmit2");
-        }
-        ok = ok && check(vkWaitForFences(m_device.device, 1, &m_uploadFence, VK_TRUE, UINT64_MAX),
-                         "vkWaitForFences");
+    VkCommandBufferSubmitInfo commandInfo{};
+    commandInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+    commandInfo.commandBuffer = entry.commands;
+    VkSubmitInfo2 submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    submit.commandBufferInfoCount = 1;
+    submit.pCommandBufferInfos = &commandInfo;
+    {
+        const std::lock_guard queue(m_queueMutex);
+        if (!check(vkQueueSubmit2(m_graphicsQueue, 1, &submit, entry.fence), "vkQueueSubmit2"))
+            return discard();
     }
-    vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &commands);
+    const bool ok = !wait || check(vkWaitForFences(m_device.device, 1, &entry.fence, VK_TRUE,
+                                                   UINT64_MAX),
+                                   "vkWaitForFences");
+    m_uploads.push_back(std::move(entry));
     return ok;
 }
 
-bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureShape& shape,
-                                 bool generate) {
-    return submitOnce([&](VkCommandBuffer commands) {
+bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, VmaAllocation stagingAllocation,
+                                 const TextureShape& shape, bool generate) {
+    const auto record = [&](VkCommandBuffer commands) {
         transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_UNDEFINED,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
                    shape.levels);
@@ -175,6 +209,9 @@ bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, const TextureS
         transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
                    shape.levels);
+    };
+    return submitOnce(record, [this, staging, stagingAllocation] {
+        vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
     });
 }
 
@@ -285,10 +322,10 @@ bool VulkanDevice::readTexture(TextureHandle texture, std::span<std::byte> pixel
 
     Readback readback;
     if (!createReadback(found->second, expected, readback)) return false;
-    const bool ok = submitOnce([&](VkCommandBuffer commands) {
-                        recordReadback(commands, found->second, readback.buffer, areas);
-                    }) &&
-                    copyReadback(readback, pixels);
+    const auto record = [&](VkCommandBuffer commands) {
+        recordReadback(commands, found->second, readback.buffer, areas);
+    };
+    const bool ok = submitOnce(record, {}, true) && copyReadback(readback, pixels);
     vmaDestroyBuffer(m_allocator, readback.buffer, readback.allocation);
     return ok;
 }
@@ -571,32 +608,35 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const std::vector<std::byte> zeros(desc.data.empty() ? expected : 0);
     const std::span<const std::byte> source = desc.data.empty() ? std::span(zeros) : desc.data;
 
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = texture.image;
+    viewInfo.viewType = desc.type == TextureType::Cube ? VK_IMAGE_VIEW_TYPE_CUBE
+                        : array                        ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                                       : VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = imageInfo.format;
+    viewInfo.components = {componentSwizzle(desc.swizzle.r), componentSwizzle(desc.swizzle.g),
+                           componentSwizzle(desc.swizzle.b), componentSwizzle(desc.swizzle.a)};
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, shape.levels, 0, desc.layers};
+    if (!check(vkCreateImageView(m_device.device, &viewInfo, nullptr, &texture.view),
+               "vkCreateImageView")) {
+        vmaDestroyImage(m_allocator, texture.image, texture.allocation);
+        return {};
+    }
+
     VkBuffer staging = VK_NULL_HANDLE;
     VmaAllocation stagingAllocation = VK_NULL_HANDLE;
-    bool ok =
+    const bool staged =
         check(vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocationInfo, &staging,
                               &stagingAllocation, nullptr),
               "vmaCreateBuffer") &&
         check(vmaCopyMemoryToAllocation(m_allocator, source.data(), stagingAllocation, 0, expected),
-              "vmaCopyMemoryToAllocation") &&
-        uploadTexture(texture.image, staging, shape, desc.generateMipmaps);
-    vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
-
-    if (ok) {
-        VkImageViewCreateInfo viewInfo{};
-        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        viewInfo.image = texture.image;
-        viewInfo.viewType = desc.type == TextureType::Cube ? VK_IMAGE_VIEW_TYPE_CUBE
-                            : array                        ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
-                                                           : VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = imageInfo.format;
-        viewInfo.components = {componentSwizzle(desc.swizzle.r), componentSwizzle(desc.swizzle.g),
-                               componentSwizzle(desc.swizzle.b), componentSwizzle(desc.swizzle.a)};
-        viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, shape.levels, 0, desc.layers};
-        ok = check(vkCreateImageView(m_device.device, &viewInfo, nullptr, &texture.view),
-                   "vkCreateImageView");
-    }
+              "vmaCopyMemoryToAllocation");
+    if (!staged) vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
+    const bool ok = staged && uploadTexture(texture.image, staging, stagingAllocation, shape,
+                                            desc.generateMipmaps);
     if (!ok) {
+        vkDestroyImageView(m_device.device, texture.view, nullptr);
         vmaDestroyImage(m_allocator, texture.image, texture.allocation);
         return {};
     }

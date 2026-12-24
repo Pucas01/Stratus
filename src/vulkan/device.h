@@ -95,6 +95,12 @@ public:
               uint32_t firstInstance) override;
 
 private:
+    struct Upload {
+        VkCommandBuffer commands = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        std::function<void()> release;
+    };
+
     struct Frame {
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer commands = VK_NULL_HANDLE;
@@ -163,8 +169,11 @@ private:
     void releaseRetired(uint32_t frame);
     void presentImage();
     TextureHandle createDepthTexture(const TextureDesc& desc);
-    bool submitOnce(const std::function<void(VkCommandBuffer)>& record);
-    bool uploadTexture(VkImage image, VkBuffer staging, const TextureShape& shape, bool generate);
+    bool submitOnce(const std::function<void(VkCommandBuffer)>& record,
+                    std::function<void()> release = {}, bool wait = false);
+    bool uploadTexture(VkImage image, VkBuffer staging, VmaAllocation stagingAllocation,
+                       const TextureShape& shape, bool generate);
+    void collectUploads();
     void resetBindings();
     bool flushBindings();
     bool prepareDraw();
@@ -191,7 +200,8 @@ private:
     std::shared_mutex m_shaderMutex;
     std::mutex m_uploadMutex;
     std::mutex m_queueMutex;
-    VkFence m_uploadFence = VK_NULL_HANDLE;
+    std::vector<Upload> m_uploads;
+    std::vector<VkFence> m_idleFences;
     std::unique_ptr<platform::IPlatform> m_platform;
     VkExtent2D m_requestedExtent{};
     bool m_vsync = true;
@@ -220,6 +230,7 @@ private:
     std::array<uint64_t, kFramesInFlight> m_slotSerials{};
     std::unordered_map<uint32_t, Readback> m_readbacks;
     std::array<std::vector<std::function<void()>>, kFramesInFlight> m_retired;
+    std::vector<std::function<void()>> m_retiredOutsideFrame;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<TransientPool, kFramesInFlight> m_staging;
     uint32_t m_imageIndex = 0;

@@ -88,6 +88,8 @@ CommandList* VulkanDevice::beginFrame() {
 
     const std::lock_guard lock(m_mutex);
     releaseRetired(m_frameIndex);
+    m_retired[m_frameIndex].swap(m_retiredOutsideFrame);
+    collectUploads();
 
     vkResetFences(m_device.device, 1, &frame.fence);
     vkResetCommandPool(m_device.device, frame.pool, 0);

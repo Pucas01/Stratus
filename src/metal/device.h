@@ -150,7 +150,7 @@ private:
     bool createBlitLibrary();
     MTL::RenderPipelineState* blitPipeline(MTL::PixelFormat format);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
-    bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record);
+    bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait = false);
     uint32_t sampleCounts() const;
     bool clearSamples(MTL::Texture* texture);
     MTL::Texture* resolveSamples(Texture& texture);
