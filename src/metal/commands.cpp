@@ -293,8 +293,6 @@ void MetalDevice::endRenderPass() {
     clearPipeline();
 }
 
-// TODO: the state setters and draws skip m_mutex for speed, 
-// this MAY cause a nasty data race, if we find issues we know its here.
 void MetalDevice::setViewport(const Viewport& viewport) {
     if (!m_encoder || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     if (m_hasViewport && m_viewport.x == viewport.x && m_viewport.y == viewport.y &&

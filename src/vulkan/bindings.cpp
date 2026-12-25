@@ -137,20 +137,17 @@ void VulkanDevice::resetBindings() {
 
 void VulkanDevice::setTexture(uint32_t slot, TextureHandle texture) {
     if (slot >= m_limits.textureSlots || m_boundTextures[slot] == texture.id) return;
-    const std::lock_guard lock(m_mutex);
     m_boundTextures[slot] = texture.id;
     m_dirtyGroups[kTextureGroup] = true;
 }
 
 void VulkanDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
     if (slot >= kMaxSamplerSlots || m_boundSamplers[slot] == sampler.id) return;
-    const std::lock_guard lock(m_mutex);
     m_boundSamplers[slot] = sampler.id;
     m_dirtyGroups[kSamplerGroup] = true;
 }
 
 void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxBufferSlots) return;
     const auto* found = m_buffers.find(buffer.id);
     if (offset % kStorageOffsetAlignment != 0 || (found && offset >= found->size)) {
@@ -164,7 +161,6 @@ void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
 }
 
 void VulkanDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxUniformSlots) return;
     const auto* found = m_buffers.find(buffer.id);
     if (offset % kUniformOffsetAlignment != 0 || (found && offset >= found->size)) {
@@ -314,7 +310,6 @@ bool VulkanDevice::isStorageBound(uint32_t texture) const {
 }
 
 void VulkanDevice::setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) {
-    const std::lock_guard lock(m_mutex);
     if (slot >= m_limits.storageTextureSlots) return;
     const auto* found = m_textures.find(texture.id);
     if (texture && (!found || mipLevel >= found->storageViews.size())) {

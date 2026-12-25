@@ -295,7 +295,6 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
 }
 
 void VulkanDevice::setViewport(const Viewport& viewport) {
-    const std::lock_guard lock(m_mutex);
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     const VkViewport flipped{viewport.x,        viewport.y + viewport.height,
                              viewport.width,    -viewport.height,
@@ -304,7 +303,6 @@ void VulkanDevice::setViewport(const Viewport& viewport) {
 }
 
 void VulkanDevice::setScissor(const Rect& scissor) {
-    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     const auto clamp = [](int64_t value, uint32_t limit) {
         return static_cast<int32_t>(std::clamp<int64_t>(value, 0, limit));
@@ -389,7 +387,6 @@ VkImageView VulkanDevice::bindDepthStencil(TextureHandle texture, VkExtent2D ext
 }
 
 void VulkanDevice::setStencilReference(uint8_t reference) {
-    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     vkCmdSetStencilReference(m_frames[m_frameIndex].commands, VK_STENCIL_FACE_FRONT_AND_BACK,
                              reference);
@@ -416,7 +413,6 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
-    const std::lock_guard lock(m_mutex);
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
     vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayout, kConstantStages, 0,
@@ -424,7 +420,6 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
 }
 
 void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxVertexBuffers) {
         logging::error("vk", "vertex buffer slot is out of range");
         return;
@@ -441,7 +436,6 @@ void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t 
 }
 
 void VulkanDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
-    const std::lock_guard lock(m_mutex);
     const auto* found = m_buffers.find(buffer.id);
     m_hasIndexBuffer = found && found->usage == BufferUsage::Index;
     if (!m_hasIndexBuffer) {
