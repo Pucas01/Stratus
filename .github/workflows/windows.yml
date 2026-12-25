@@ -1,0 +1,69 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      SDL_VERSION: 3.4.22
+      MESA_VERSION: 26.3.3
+      MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+      VULKAN_VERSION: 1.4.370.0
+      VULKAN_SHA256: c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f
+      GALLIUM_DRIVER: llvmpipe
+    steps:
+      - uses: actions/checkout@v5
+      - name: Get SDL3
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\sdl3.zip"
+          Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-$env:SDL_VERSION/SDL3-devel-$env:SDL_VERSION-VC.zip" -OutFile $zip
+          Expand-Archive $zip $env:RUNNER_TEMP
+          $sdl = "$env:RUNNER_TEMP\SDL3-$env:SDL_VERSION"
+          "SDL3_DIR=$sdl\cmake" >> $env:GITHUB_ENV
+          "$sdl\lib\x64" >> $env:GITHUB_PATH
+      - name: Get software Vulkan and OpenGL drivers
+        shell: pwsh
+        run: |
+          $mesa = "$env:RUNNER_TEMP\mesa.7z"
+          $loader = "$env:RUNNER_TEMP\vulkan.zip"
+          Invoke-WebRequest "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA_VERSION/mesa3d-$env:MESA_VERSION-release-msvc.7z" -OutFile $mesa
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkan-runtime-components.zip" -OutFile $loader
+          if ((Get-FileHash $mesa).Hash -ne $env:MESA_SHA256) { throw "Mesa checksum mismatch" }
+          if ((Get-FileHash $loader).Hash -ne $env:VULKAN_SHA256) { throw "Vulkan loader checksum mismatch" }
+          7z x $mesa "-o$env:RUNNER_TEMP\mesa" | Out-Null
+          Expand-Archive $loader "$env:RUNNER_TEMP\vulkan"
+          $drivers = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
+          New-Item $drivers -Force | Out-Null
+          New-ItemProperty $drivers -Name "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json" -Value 0 -PropertyType DWord | Out-Null
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "delims=" %%i in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath') do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          if errorlevel 1 exit /b 1
+          cmake --build build
+      - name: Put the drivers next to the tests
+        shell: pwsh
+        run: |
+          Copy-Item "$env:RUNNER_TEMP\mesa\x64\opengl32.dll", "$env:RUNNER_TEMP\mesa\x64\libgallium_wgl.dll" build
+          Copy-Item "$env:RUNNER_TEMP\vulkan\VulkanRT-X64-$env:VULKAN_VERSION-Components\x64\vulkan-1.dll" build
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+      - name: D3D12 debug layer
+        if: always()
+        shell: bash
+        working-directory: build
+        run: |
+          status=0
+          ./texture_test.exe d3d12 --validation > texture_test.log 2>&1 || status=1
+          grep 'debug layer is not installed' texture_test.log || true
+          if grep -qE '\[stratus\.d3d12\] error: .*ID3D12' texture_test.log; then
+            grep -E '\[stratus\.d3d12\] error: .*ID3D12' texture_test.log | sort -u | head -20
+            status=1
+          fi
+          exit $status

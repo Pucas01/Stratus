@@ -1,0 +1,36 @@
+name: Linux
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build \
+            pkg-config libsdl3-dev libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
+            libegl-dev libgl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri libwayland-dev libx11-dev
+      - uses: actions/checkout@v5
+      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+      - name: Vulkan validation
+        if: always()
+        working-directory: build
+        run: |
+          status=0
+          for test in texture_test render_test; do
+            ./$test vulkan --validation > $test.log 2>&1 || status=1
+            if grep -q VUID $test.log; then
+              grep -m20 VUID $test.log
+              status=1
+            fi
+          done
+          exit $status
