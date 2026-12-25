@@ -1,0 +1,32 @@
+name: Web
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  emscripten:
+    runs-on: ubuntu-latest
+    env:
+      SLANG_VERSION: 2026.24.2
+      SLANG_SHA256: 3f44ec49175057f46ec4391d632c0ee32088e44c84b621694f744684cf39bafc
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Get Ninja
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Get slangc
+        run: |
+          curl -fsSLo slang.tar.gz "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/slang-$SLANG_VERSION-linux-x86_64.tar.gz"
+          echo "$SLANG_SHA256  slang.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/slang"
+          tar -xzf slang.tar.gz -C "$RUNNER_TEMP/slang"
+      - run: emcmake cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATUS_SLANGC="$RUNNER_TEMP/slang/bin/slangc"
+      - run: cmake --build build
+      - run: node tests/web_test.mjs build google-chrome

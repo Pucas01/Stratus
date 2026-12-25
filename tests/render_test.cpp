@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
+
 namespace {
 
 constexpr uint32_t kSize = 256;
@@ -408,7 +412,8 @@ bool runRasterScenes(stratus::Device& device, const char* backend, const Scene& 
     passed &= expect(pixelAt(image, kQuarter, kThreeQuarters) == kRed &&
                          pixelAt(image, kThreeQuarters, kThreeQuarters) == kRed,
                      backend, "line strip is wrong");
-    const bool sizedPoints = std::strcmp(backend, "d3d12") != 0;
+    const bool sizedPoints =
+        std::strcmp(backend, "d3d12") != 0 && std::strcmp(backend, "webgpu") != 0;
     passed &= expect((!sizedPoints || (pixelAt(image, kHalf - 3, kHalf + 40) == kWhite &&
                                        pixelAt(image, kHalf + 3, kHalf + 40) == kWhite)) &&
                          pixelAt(image, kHalf + 6, kHalf + 40) == kBlue,
@@ -818,7 +823,9 @@ struct Case {
 };
 
 const std::vector<Case> kCases{
-#if defined(__APPLE__)
+#if defined(__EMSCRIPTEN__)
+    {stratus::Backend::WebGPU, "webgpu"},
+#elif defined(__APPLE__)
     {stratus::Backend::Metal, "metal"},
 #else
     {stratus::Backend::Vulkan, "vulkan"},
@@ -876,5 +883,9 @@ int main(int argc, char** argv) {
     }
 
     if (!matched) stratus::logging::error("test", "no backend called %s", only.c_str());
-    return passed && matched ? 0 : 1;
+    const int result = passed && matched ? 0 : 1;
+#if defined(__EMSCRIPTEN__)
+    emscripten_force_exit(result);
+#endif
+    return result;
 }

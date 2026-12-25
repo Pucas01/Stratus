@@ -6,6 +6,10 @@
 #endif
 #include <stratus/log.h>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
+
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -16,7 +20,10 @@ stratus::NativeWindow nativeWindow(SDL_Window* window) {
     const auto pointer = [properties](const char* name) {
         return SDL_GetPointerProperty(properties, name, nullptr);
     };
-#if defined(SDL_PLATFORM_WIN32)
+#if defined(__EMSCRIPTEN__)
+    static char s_canvas[] = "#canvas";
+    return {stratus::WindowSystem::HtmlCanvas, nullptr, s_canvas};
+#elif defined(SDL_PLATFORM_WIN32)
     return {stratus::WindowSystem::Win32, pointer(SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER),
             pointer(SDL_PROP_WINDOW_WIN32_HWND_POINTER)};
 #elif defined(SDL_PLATFORM_APPLE)
@@ -38,7 +45,11 @@ stratus::NativeWindow nativeWindow(SDL_Window* window) {
 
 stratus::ShaderHandle loadShader(stratus::Device& device, stratus::ShaderStage stage,
                                  const std::string& file, const char* entryPoint) {
+#if defined(__EMSCRIPTEN__)
+    const std::string path = "/shaders/" + file.substr(0, file.rfind('.')) + ".wgsl";
+#else
     const std::string path = std::string(SDL_GetBasePath()) + "shaders/" + file;
+#endif
     size_t size = 0;
     void* data = SDL_LoadFile(path.c_str(), &size);
     if (!data) {
@@ -61,7 +72,9 @@ constexpr float kMsPerSecond = 1000.0f;
 struct Options {
     int frameLimit = 0;
     bool validation = false;
-#if defined(SDL_PLATFORM_APPLE)
+#if defined(__EMSCRIPTEN__)
+    stratus::Backend backend = stratus::Backend::WebGPU;
+#elif defined(SDL_PLATFORM_APPLE)
     stratus::Backend backend = stratus::Backend::Metal;
 #else
     stratus::Backend backend = stratus::Backend::Vulkan;
@@ -132,6 +145,9 @@ int loop(SDL_Window* window, const Description& description, const Options& opti
         commands->endRenderPass();
         device->endFrame();
         ++frames;
+#if defined(__EMSCRIPTEN__)
+        emscripten_sleep(kIdleDelayMs);
+#endif
     }
 
     device->waitIdle();
@@ -157,6 +173,9 @@ int run(const Description& description, int argc, char** argv) {
     const int result = loop(window, description, parse(argc, argv));
     SDL_DestroyWindow(window);
     SDL_Quit();
+#if defined(__EMSCRIPTEN__)
+    emscripten_force_exit(result);
+#endif
     return result;
 }
 

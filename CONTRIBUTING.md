@@ -24,6 +24,21 @@ The examples use Vulkan. Pass `--gl` or `--gles` to use OpenGL 4.3 or OpenGL ES 
 
 Pass `--validation` to turn on the Vulkan validation layers, if they are installed, or OpenGL debug output.
 
+### Web
+
+Needs Emscripten and a `slangc`. Serve the build folder and open `triangle.html` in a browser with WebGPU.
+
+```sh
+emcmake cmake -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATUS_SLANGC=/path/to/slangc
+cmake --build build-web
+python3 -m http.server -d build-web
+```
+
+`render_test.html` runs the render test and logs `EXIT 0` to the console when it passes. To run it headlessly with Node 22 or newer:
+
+```sh
+node tests/web_test.mjs build-web chromium
+```
 
 ## Tests
 

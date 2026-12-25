@@ -17,6 +17,10 @@
 #include "d3d12/device.h"
 #endif
 
+#if defined(STRATUS_HAS_WEBGPU)
+#include "webgpu/device.h"
+#endif
+
 namespace stratus {
 
 void CommandList::setStorageTexture(uint32_t, TextureHandle, uint32_t) {
@@ -83,6 +87,13 @@ std::unique_ptr<Device> createDevice(const DeviceDesc& desc) {
             return d3d12::D3D12Device::create(desc);
 #else
             logging::error("device", "built without D3D12");
+            return nullptr;
+#endif
+        case Backend::WebGPU:
+#if defined(STRATUS_HAS_WEBGPU)
+            return webgpu::WebGPUDevice::create(desc);
+#else
+            logging::error("device", "built without WebGPU");
             return nullptr;
 #endif
     }

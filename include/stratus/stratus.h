@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-/// @brief Graphics library over Vulkan, Metal, OpenGL and OpenGL ES.
+/// @brief Graphics library over Vulkan, Metal, D3D12, OpenGL, OpenGL ES and WebGPU.
 namespace stratus {
 
 /// @brief Graphics API a Device runs on.
@@ -21,6 +21,8 @@ enum class Backend {
     OpenGLES,
     Metal,
     D3D12,
+    /// In the browser through Emscripten.
+    WebGPU,
 };
 
 /// @brief Pipeline stage a shader runs in.
@@ -40,6 +42,8 @@ enum class WindowSystem {
     Wayland,
     Android,
     MetalLayer,
+    /// window is the CSS selector of a canvas, as a C string.
+    HtmlCanvas,
 };
 
 /// @brief Platform handles of the window to present into.
@@ -349,6 +353,8 @@ struct DeviceDesc {
     /// Vulkan validation layers, OpenGL debug output or the D3D12 debug layer.
     bool validation = false;
     bool vsync = true;
+    /// Let the page show through premultiplied alpha. WebGPU only.
+    bool transparent = false;
     /// Measure the GPU time of each frame and debug group, for Device::timings.
     bool gpuTimings = false;
     /// folder for compiled shaders, used by D3D12.
@@ -423,7 +429,7 @@ struct SamplerDesc {
 /// @brief Options for Device::createShader.
 struct ShaderDesc {
     ShaderStage stage = ShaderStage::Vertex;
-    /// SPIR-V on every backend. OpenGL, Metal and D3D12 translate it.
+    /// SPIR-V, which OpenGL, Metal and D3D12 translate. WGSL on WebGPU.
     std::span<const std::byte> code;
     const char* entryPoint = "main";
 };

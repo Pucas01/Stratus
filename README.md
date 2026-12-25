@@ -20,6 +20,7 @@ Use it if you want to control how things get drawn without writing raw Vulkan (f
 - macOS
 - iOS
 - Android
+- Web (Emscripten)
 
 ### Backends
 
@@ -28,6 +29,7 @@ Use it if you want to control how things get drawn without writing raw Vulkan (f
 - Metal
 - OpenGL
 - OpenGL ES
+- WebGPU
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to build it and run the examples.
 
