@@ -302,6 +302,9 @@ private:
     GLuint m_vertexArray = 0;
     std::array<GLuint, 2> m_copyFramebuffers{};
     GLuint m_constantBuffer = 0;
+    std::array<std::byte, kMaxConstantBytes> m_constantData{};
+    GLuint m_constantName = 0;
+    size_t m_constantOffset = 0;
 
     uint32_t m_pipeline = 0;
     std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};

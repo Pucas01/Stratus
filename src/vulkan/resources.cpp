@@ -133,7 +133,6 @@ bool VulkanDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
 }
 
 BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
-    const std::lock_guard lock(m_mutex);
     if (!m_recording || data.empty()) {
         logging::error("vk", "transient data needs a frame and at least one byte");
         return {};
@@ -141,6 +140,7 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
     const size_t padding = usage == BufferUsage::Uniform ? m_maxUniformRange : 0;
     const BufferSlice slice =
         m_transient[m_frameIndex].reserve(usage, data.size(), [&](size_t capacity) {
+            const std::lock_guard lock(m_mutex);
             return allocateBuffer(capacity + padding, usage, true);
         });
     if (!slice) return {};

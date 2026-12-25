@@ -12,6 +12,7 @@
 #include <vk_mem_alloc.h>
 #include <volk.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -19,12 +20,26 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace stratus::vulkan {
 
 inline constexpr uint32_t kFramesInFlight = 2;
 inline constexpr uint32_t kSetsPerPool = 256;
+
+using BindingKey = std::array<uint32_t, std::max(kMaxTextureSlots, kMaxSamplerSlots)>;
+
+struct BindingKeyHash {
+    size_t operator()(const BindingKey& key) const {
+        uint64_t hash = 0xCBF29CE484222325;
+        for (const uint32_t id : key)
+            hash = (hash ^ id) * 0x100000001B3;
+        return static_cast<size_t>(hash);
+    }
+};
+
+using SetCache = std::unordered_map<BindingKey, VkDescriptorSet, BindingKeyHash>;
 
 enum BindGroup : uint32_t {
     kTextureGroup,
@@ -241,6 +256,9 @@ private:
     void markLost();
     void resetBindings();
     bool flushBindings();
+    uint32_t sampledTexture(uint32_t slot, bool compute) const;
+    uint32_t boundSampler(uint32_t slot) const;
+    VkDescriptorSet cachedSet(uint32_t group);
     bool prepareDraw();
     bool isTarget(uint32_t texture) const;
     VkFormat depthFormatFor(TextureFormat format) const;
@@ -361,6 +379,8 @@ private:
     std::array<bool, kBindGroupCount> m_dirtyGroups{};
     std::array<uint32_t, kMaxUniformSlots> m_dynamicOffsets{};
     VkDescriptorSet m_uniformSet = VK_NULL_HANDLE;
+    SetCache m_textureSets;
+    SetCache m_samplerSets;
     bool m_rebindUniforms = false;
     TextureHandle m_defaultTexture;
     SamplerHandle m_defaultSampler;

@@ -3,6 +3,7 @@
 #include "vertex_layout.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace stratus::opengl {
 namespace {
@@ -87,6 +88,8 @@ CommandList* OpenGLDevice::beginFrame() {
     m_boundUniforms.fill(0);
     m_boundUniformOffsets.fill(0);
     m_transient[m_frameIndex].reset();
+    m_constantName = m_constantBuffer;
+    m_constantOffset = 0;
     m_vertexBindings.fill({});
     m_indexBinding = {};
     release();
@@ -373,6 +376,15 @@ void OpenGLDevice::setConstants(std::span<const std::byte> data) {
     const Scope scope(*this);
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
+    std::memcpy(m_constantData.data(), data.data(), data.size());
+    if (m_recording && m_hasBufferStorage) {
+        const BufferSlice slice = writeTransient(m_constantData, BufferUsage::Uniform);
+        if (!slice) return;
+        m_constantName = m_buffers.find(slice.buffer.id)->name;
+        m_constantOffset = slice.offset;
+        m_applied.constants = false;
+        return;
+    }
     m_gl.BindBuffer(GL_UNIFORM_BUFFER, m_constantBuffer);
     m_gl.BufferSubData(GL_UNIFORM_BUFFER, 0, static_cast<GLsizeiptr>(data.size()), data.data());
 }
@@ -414,7 +426,8 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
 
 void OpenGLDevice::bindBuffers() {
     if (!m_applied.constants) {
-        m_gl.BindBufferBase(GL_UNIFORM_BUFFER, kConstantBinding, m_constantBuffer);
+        m_gl.BindBufferRange(GL_UNIFORM_BUFFER, kConstantBinding, m_constantName,
+                             static_cast<GLintptr>(m_constantOffset), kMaxConstantBytes);
         m_applied.constants = true;
     }
     for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {

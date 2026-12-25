@@ -128,6 +128,8 @@ void VulkanDevice::resetBindings() {
     m_dynamicOffsets.fill(0);
     m_uniformSet = VK_NULL_HANDLE;
     m_rebindUniforms = false;
+    m_textureSets.clear();
+    m_samplerSets.clear();
 
     Frame& frame = m_frames[m_frameIndex];
     for (VkDescriptorPool pool : frame.descriptorPools)
@@ -227,16 +229,11 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set, bool compute) {
 
     for (uint32_t slot = 0; slot < slots; ++slot) {
         if (group == kTextureGroup) {
-            const auto* found = m_textures.find(m_boundTextures[slot]);
-            if (!found || isTarget(m_boundTextures[slot]) ||
-                m_boundTextures[slot] == m_depthTarget || found->shape.samples != 1 ||
-                (compute && isStorageBound(m_boundTextures[slot])))
-                found = m_textures.find(m_defaultTexture.id);
+            const auto* found = m_textures.find(sampledTexture(slot, compute));
             images[slot] = {VK_NULL_HANDLE, found->view,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         } else if (group == kSamplerGroup) {
-            const auto* found = m_samplers.find(m_boundSamplers[slot]);
-            if (!found) found = m_samplers.find(m_defaultSampler.id);
+            const auto* found = m_samplers.find(boundSampler(slot));
             images[slot] = {*found, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         } else if (group == kUniformGroup) {
             const auto* found = m_buffers.find(m_boundUniforms[slot]);
@@ -276,13 +273,44 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set, bool compute) {
     vkUpdateDescriptorSets(m_device.device, slots, writes.data(), 0, nullptr);
 }
 
+uint32_t VulkanDevice::sampledTexture(uint32_t slot, bool compute) const {
+    const uint32_t id = m_boundTextures[slot];
+    const auto* found = m_textures.find(id);
+    if (!found || isTarget(id) || id == m_depthTarget || found->shape.samples != 1 ||
+        (compute && isStorageBound(id)))
+        return m_defaultTexture.id;
+    return id;
+}
+
+uint32_t VulkanDevice::boundSampler(uint32_t slot) const {
+    const uint32_t id = m_boundSamplers[slot];
+    return m_samplers.find(id) ? id : m_defaultSampler.id;
+}
+
+VkDescriptorSet VulkanDevice::cachedSet(uint32_t group) {
+    BindingKey key{};
+    for (uint32_t slot = 0; slot < groupSlots(group); ++slot)
+        key[slot] = group == kTextureGroup ? sampledTexture(slot, false) : boundSampler(slot);
+    SetCache& cache = group == kTextureGroup ? m_textureSets : m_samplerSets;
+    const auto found = cache.find(key);
+    if (found != cache.end()) return found->second;
+    const VkDescriptorSet set = allocateSet(m_setLayouts[group]);
+    if (!set) return VK_NULL_HANDLE;
+    writeSet(group, set);
+    cache.emplace(key, set);
+    return set;
+}
+
 bool VulkanDevice::flushBindings() {
     const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     for (uint32_t group = 0; group < kBindGroupCount; ++group) {
         const bool rebind = group == kUniformGroup && m_rebindUniforms;
         if (!m_dirtyGroups[group] && !rebind) continue;
         VkDescriptorSet set = m_uniformSet;
-        if (m_dirtyGroups[group]) {
+        if (group == kTextureGroup || group == kSamplerGroup) {
+            set = cachedSet(group);
+            if (!set) return false;
+        } else if (m_dirtyGroups[group]) {
             set = allocateSet(m_setLayouts[group]);
             if (!set) return false;
             writeSet(group, set);

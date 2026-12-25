@@ -393,7 +393,6 @@ void VulkanDevice::setStencilReference(uint8_t reference) {
 }
 
 void VulkanDevice::setPipeline(PipelineHandle pipeline) {
-    const std::lock_guard lock(m_mutex);
     const auto* found = m_pipelines.find(pipeline.id);
     if (!found) return;
     if (found->compute) {
@@ -464,7 +463,6 @@ bool VulkanDevice::prepareDraw() {
 
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
-    const std::lock_guard lock(m_mutex);
     if (!prepareDraw()) return;
     vkCmdDraw(m_frames[m_frameIndex].commands, vertexCount, instanceCount, firstVertex,
               firstInstance);
@@ -472,7 +470,6 @@ void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t f
 
 void VulkanDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                                int32_t vertexOffset, uint32_t firstInstance) {
-    const std::lock_guard lock(m_mutex);
     if (!m_hasIndexBuffer) {
         logging::error("vk", "indexed draw without an index buffer");
         return;
