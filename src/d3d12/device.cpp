@@ -328,8 +328,10 @@ void D3D12Device::reportMessages() const {
         std::vector<std::byte> storage(size);
         auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
         if (FAILED(m_infoQueue->GetMessage(i, message, &size))) continue;
-        if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
+        if (message->Severity <= D3D12_MESSAGE_SEVERITY_ERROR)
             logging::error("d3d12", "%s", message->pDescription);
+        else if (message->Severity == D3D12_MESSAGE_SEVERITY_WARNING)
+            logging::warn("d3d12", "%s", message->pDescription);
     }
     m_infoQueue->ClearStoredMessages();
 }
