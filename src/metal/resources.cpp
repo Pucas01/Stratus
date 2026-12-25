@@ -3,6 +3,7 @@
 #include "vertex_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace stratus::metal {
@@ -81,23 +82,81 @@ MTL::SamplerMinMagFilter filter(Filter value) {
                                    : MTL::SamplerMinMagFilterNearest;
 }
 
-NS::String* string(const char* text) {
-    return NS::String::string(text, NS::UTF8StringEncoding);
+template <typename Descriptor>
+void attachArchive(Descriptor* descriptor, MTL::BinaryArchive* archive) {
+    if (!archive) return;
+    if (__builtin_available(macOS 11.0, iOS 14.0, *)) {
+        NS::Object* object = archive;
+        descriptor->setBinaryArchives(NS::Array::array(&object, 1));
+    }
 }
 
 } // namespace
 
-BufferHandle MetalDevice::allocateBuffer(size_t size, BufferUsage usage, bool transient) {
+BufferHandle MetalDevice::allocateBuffer(size_t size, BufferUsage usage, bool transient,
+                                         MTL::ResourceOptions options) {
     Buffer buffer;
-    buffer.handle = own(m_device->newBuffer(size, MTL::ResourceStorageModeShared));
+    buffer.handle = own(m_device->newBuffer(size, options));
     if (!check(buffer.handle.get(), nullptr, "newBuffer")) return {};
     buffer.usage = usage;
     buffer.size = size;
     buffer.transient = transient;
 
-    const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, std::move(buffer));
-    return {id};
+    return {m_buffers.insert(std::move(buffer))};
+}
+
+MetalDevice::BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data) {
+    const BufferSlice slice =
+        m_staging[m_frameIndex].reserve(BufferUsage::Storage, data.size(), [&](size_t capacity) {
+            return allocateBuffer(capacity, BufferUsage::Storage, true,
+                                  MTL::ResourceStorageModeShared);
+        });
+    if (!slice) return {};
+    MTL::Buffer* staging = m_buffers.find(slice.buffer.id)->handle.get();
+    std::memcpy(static_cast<std::byte*>(staging->contents()) + slice.offset, data.data(),
+                data.size());
+    return {slice.buffer.id, slice.offset, staging};
+}
+
+bool MetalDevice::uploadBuffer(MTL::Buffer* dest, uint32_t offset,
+                               std::span<const std::byte> data) {
+    const auto staging =
+        own(m_device->newBuffer(data.data(), data.size(), MTL::ResourceStorageModeShared));
+    if (!check(staging.get(), nullptr, "newBuffer")) return false;
+    if (offset % 4 == 0 && data.size() % 4 == 0) {
+        return submitOnce([&](MTL::BlitCommandEncoder* encoder) {
+            encoder->copyFromBuffer(staging.get(), 0, dest, offset, data.size());
+        });
+    }
+
+    MTL::CommandBuffer* commands = m_queue->commandBuffer();
+    MTL::ComputeCommandEncoder* encoder = commands->computeCommandEncoder();
+    if (!check(encoder, nullptr, "computeCommandEncoder")) return false;
+    const std::array<uint32_t, 2> range{offset, static_cast<uint32_t>(data.size())};
+    encoder->setComputePipelineState(m_copyBytes.get());
+    encoder->setBuffer(staging.get(), 0, 0);
+    encoder->setBuffer(dest, 0, 1);
+    encoder->setBytes(range.data(), sizeof(range), 2);
+    encoder->dispatchThreadgroups(MTL::Size::Make((data.size() + 63) / 64, 1, 1),
+                                  MTL::Size::Make(64, 1, 1));
+    encoder->endEncoding();
+    watch(commands, "upload");
+    commands->commit();
+    return true;
+}
+
+template <typename Descriptor> void MetalDevice::recordArchive(Descriptor* descriptor) {
+    if (!m_binaryArchive) return;
+    if (__builtin_available(macOS 11.0, iOS 14.0, *)) {
+        const std::lock_guard lock(m_mutex);
+        NS::Error* error = nullptr;
+        bool added = false;
+        if constexpr (std::is_same_v<Descriptor, MTL::RenderPipelineDescriptor>)
+            added = m_binaryArchive->addRenderPipelineFunctions(descriptor, &error);
+        else
+            added = m_binaryArchive->addComputePipelineFunctions(descriptor, &error);
+        if (added) m_archiveDirty = true;
+    }
 }
 
 BufferHandle MetalDevice::makeBuffer(const BufferDesc& desc) {
@@ -107,9 +166,13 @@ BufferHandle MetalDevice::makeBuffer(const BufferDesc& desc) {
         logging::error("metal", "buffer is empty");
         return {};
     }
-    const BufferHandle handle = allocateBuffer(desc.data.size(), desc.usage, false);
+    const BufferHandle handle =
+        allocateBuffer(desc.data.size(), desc.usage, false, MTL::ResourceStorageModePrivate);
     if (!handle) return {};
-    std::memcpy(m_buffers.at(handle.id).handle->contents(), desc.data.data(), desc.data.size());
+    if (!uploadBuffer(m_buffers.find(handle.id)->handle.get(), 0, desc.data)) {
+        m_buffers.erase(handle.id);
+        return {};
+    }
     return handle;
 }
 
@@ -117,15 +180,13 @@ bool MetalDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
                                std::span<const std::byte> data) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient || data.empty() ||
-        offset > found->second.size || data.size() > found->second.size - offset) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->transient || data.empty() || offset > found->size ||
+        data.size() > found->size - offset) {
         logging::error("metal", "buffer update is out of range");
         return false;
     }
-    std::memcpy(static_cast<std::byte*>(found->second.handle->contents()) + offset, data.data(),
-                data.size());
-    return true;
+    return uploadBuffer(found->handle.get(), offset, data);
 }
 
 BufferSlice MetalDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
@@ -138,10 +199,10 @@ BufferSlice MetalDevice::writeTransient(std::span<const std::byte> data, BufferU
     const size_t padding = usage == BufferUsage::Uniform ? kMaxUniformBytes : 0;
     const BufferSlice slice =
         m_transient[m_frameIndex].reserve(usage, data.size(), [&](size_t capacity) {
-            return allocateBuffer(capacity + padding, usage, true);
+            return allocateBuffer(capacity + padding, usage, true, MTL::ResourceStorageModeShared);
         });
     if (!slice) return {};
-    auto* contents = static_cast<std::byte*>(m_buffers.at(slice.buffer.id).handle->contents());
+    auto* contents = static_cast<std::byte*>(m_buffers.find(slice.buffer.id)->handle->contents());
     std::memcpy(contents + slice.offset, data.data(), data.size());
     return slice;
 }
@@ -165,9 +226,7 @@ SamplerHandle MetalDevice::createSampler(const SamplerDesc& desc) {
 
     auto sampler = own(m_device->newSamplerState(info.get()));
     if (!check(sampler.get(), nullptr, "newSamplerState")) return {};
-    const uint32_t id = m_nextId++;
-    m_samplers.emplace(id, std::move(sampler));
-    return {id};
+    return {m_samplers.insert(std::move(sampler))};
 }
 
 ShaderHandle MetalDevice::createShader(const ShaderDesc& desc) {
@@ -177,38 +236,47 @@ ShaderHandle MetalDevice::createShader(const ShaderDesc& desc) {
         return {};
     }
     Translation translation;
-    if (!translate(desc, TARGET_OS_IPHONE != 0, m_limits.textureSlots, translation)) return {};
+    if (!translate(desc, TARGET_OS_IPHONE != 0, m_limits.textureSlots,
+                   m_limits.storageTextureSlots, m_limits.rayQuery, translation))
+        return {};
 
     NS::Error* error = nullptr;
     const auto options = own(MTL::CompileOptions::alloc()->init());
+    if (__builtin_available(macOS 13.0, iOS 16.0, *))
+        options->setLanguageVersion(MTL::LanguageVersion3_0);
+    else if (__builtin_available(macOS 12.0, iOS 15.0, *))
+        options->setLanguageVersion(MTL::LanguageVersion2_4);
     const auto library =
-        own(m_device->newLibrary(string(translation.source.c_str()), options.get(), &error));
+        own(m_device->newLibrary(metalString(translation.source.c_str()), options.get(), &error));
     if (!check(library.get(), error, "shader compile")) return {};
-    auto function = own(library->newFunction(string(translation.entryPoint.c_str())));
+    auto function = own(library->newFunction(metalString(translation.entryPoint.c_str())));
     if (!check(function.get(), nullptr, "the shader has no such entry point")) return {};
 
     const std::lock_guard lock(m_mutex);
-    const uint32_t id = m_nextId++;
-    m_shaders.emplace(id, Shader{std::move(function), desc.stage});
-    return {id};
+    return {m_shaders.insert(Shader{std::move(function), desc.stage, translation.used,
+                                    translation.localSizeX, translation.localSizeY,
+                                    translation.localSizeZ})};
 }
 
-PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
+PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
     const AutoreleasePool pool;
     NS::SharedPtr<MTL::Function> vertex;
     NS::SharedPtr<MTL::Function> fragment;
+    ResourceMask vertexMask{};
+    ResourceMask fragmentMask{};
     {
         const std::lock_guard lock(m_mutex);
-        const auto first = m_shaders.find(desc.vertex.id);
-        const auto second = m_shaders.find(desc.fragment.id);
-        if (first == m_shaders.end() || second == m_shaders.end() ||
-            first->second.stage != ShaderStage::Vertex ||
-            second->second.stage != ShaderStage::Fragment) {
+        const Shader* first = m_shaders.find(desc.vertex.id);
+        const Shader* second = m_shaders.find(desc.fragment.id);
+        if (!first || !second || first->stage != ShaderStage::Vertex ||
+            second->stage != ShaderStage::Fragment) {
             logging::error("metal", "pipeline needs a vertex and a fragment shader");
             return {};
         }
-        vertex = first->second.function;
-        fragment = second->second.function;
+        vertex = first->function;
+        fragment = second->function;
+        vertexMask = first->used;
+        fragmentMask = second->used;
     }
     if (m_headless && !desc.colorFormat) {
         logging::error("metal", "a headless pipeline needs a color format");
@@ -225,7 +293,7 @@ PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
 
     const auto info = own(MTL::RenderPipelineDescriptor::alloc()->init());
     info->setVertexFunction(vertex.get());
-    if (desc.name) info->setLabel(NS::String::string(desc.name, NS::UTF8StringEncoding));
+    if (desc.name) info->setLabel(metalString(desc.name));
     info->setFragmentFunction(fragment.get());
     info->setRasterSampleCount(desc.samples);
 
@@ -265,10 +333,12 @@ PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
         if (pipeline.layout.depth == TextureFormat::DepthStencil)
             info->setStencilAttachmentPixelFormat(pixelFormat(pipeline.layout.depth));
     }
+    attachArchive(info.get(), m_binaryArchive.get());
 
     NS::Error* error = nullptr;
     pipeline.state = own(m_device->newRenderPipelineState(info.get(), &error));
     if (!check(pipeline.state.get(), error, "newRenderPipelineState")) return {};
+    recordArchive(info.get());
 
     const auto depth = own(MTL::DepthStencilDescriptor::alloc()->init());
     depth->setDepthCompareFunction(desc.depth.test ? lookup(kCompareOps, desc.depth.compare)
@@ -288,6 +358,8 @@ PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
     pipeline.depthStencil = own(m_device->newDepthStencilState(depth.get()));
     if (!check(pipeline.depthStencil.get(), nullptr, "newDepthStencilState")) return {};
 
+    pipeline.vertexMask = vertexMask;
+    pipeline.fragmentMask = fragmentMask;
     pipeline.vertexSlots = vertexSlots(desc);
     pipeline.primitive = lookup(kPrimitives, desc.topology);
     pipeline.cull = lookup(kCullModes, desc.cull);
@@ -298,32 +370,81 @@ PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
     pipeline.slopeBias = desc.depth.slopeBias;
 
     const std::lock_guard lock(m_mutex);
-    const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, std::move(pipeline));
-    return {id};
+    return {m_pipelines.insert(std::move(pipeline))};
+}
+
+PipelineHandle MetalDevice::createComputePipeline(const ComputePipelineDesc& desc) {
+    const AutoreleasePool pool;
+    NS::SharedPtr<MTL::Function> function;
+    ResourceMask used{};
+    MTL::Size threadgroupSize{1, 1, 1};
+    {
+        const std::lock_guard lock(m_mutex);
+        const Shader* found = m_shaders.find(desc.shader.id);
+        if (!found || found->stage != ShaderStage::Compute) {
+            logging::error("metal", "compute pipeline needs a compute shader");
+            return {};
+        }
+        function = found->function;
+        used = found->used;
+        threadgroupSize =
+            MTL::Size::Make(found->localSizeX, found->localSizeY, found->localSizeZ);
+    }
+
+    const auto info = own(MTL::ComputePipelineDescriptor::alloc()->init());
+    info->setComputeFunction(function.get());
+    if (desc.name) info->setLabel(metalString(desc.name));
+    attachArchive(info.get(), m_binaryArchive.get());
+
+    NS::Error* error = nullptr;
+    Pipeline pipeline;
+    pipeline.compute = true;
+    pipeline.computeMask = used;
+    pipeline.threadgroupSize = threadgroupSize;
+    pipeline.computeState =
+        own(m_device->newComputePipelineState(info.get(), MTL::PipelineOptionNone, nullptr, &error));
+    if (!check(pipeline.computeState.get(), error, "newComputePipelineState")) return {};
+    recordArchive(info.get());
+
+    const std::lock_guard lock(m_mutex);
+    return {m_pipelines.insert(std::move(pipeline))};
 }
 
 void MetalDevice::destroy(BufferHandle buffer) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient) return;
-    m_buffers.erase(found);
-    m_dirty = true;
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->transient) return;
+    if (m_indexBuffer.id == buffer.id) m_indexBuffer = {};
+    for (uint32_t slot = 0; slot < kMaxVertexBuffers; ++slot) {
+        if (m_vertexBuffers[slot].id == buffer.id) {
+            m_vertexBuffers[slot] = {};
+            m_vertexSlots &= ~(1u << slot);
+        }
+    }
+    for (BufferBinding& binding : m_boundBuffers)
+        if (binding.id == buffer.id) binding = {};
+    for (BufferBinding& binding : m_boundUniforms)
+        if (binding.id == buffer.id) binding = {};
+    m_buffers.erase(buffer.id);
+    markDirty(&DirtyMask::storageBuffers, ~0u);
+    markDirty(&DirtyMask::uniformBuffers, ~0u);
+    m_dirtyVertexBuffers = ~0u;
 }
 
 void MetalDevice::destroy(TextureHandle texture) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
     m_textures.erase(texture.id);
-    m_dirty = true;
+    markDirty(&DirtyMask::textures, ~0u);
+    m_dirtyStorageTextures = ~0u;
 }
 
 void MetalDevice::destroy(SamplerHandle sampler) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
     m_samplers.erase(sampler.id);
-    m_dirty = true;
+    markDirty(&DirtyMask::samplers, ~0u);
 }
 
 void MetalDevice::destroy(ShaderHandle shader) {
@@ -335,6 +456,8 @@ void MetalDevice::destroy(ShaderHandle shader) {
 void MetalDevice::destroy(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
+    if (m_pipeline == pipeline.id) clearPipeline();
+    if (m_computePipeline == pipeline.id) m_computePipeline = 0;
     m_pipelines.erase(pipeline.id);
 }
 

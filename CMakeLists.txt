@@ -128,6 +128,7 @@ elseif(APPLE)
         src/metal/debug.cpp
         src/metal/device.cpp
         src/metal/implementation.cpp
+        src/metal/raytracing.cpp
         src/metal/resources.cpp
         src/metal/samples.cpp
         src/metal/textures.cpp
@@ -335,12 +336,17 @@ if(STRATUS_BUILD_EXAMPLES)
         endforeach()
     endif()
 
-    if(NOT APPLE AND NOT EMSCRIPTEN)
+    if(NOT EMSCRIPTEN)
         add_executable(raytracing_test tests/raytracing_test.cpp)
         target_link_libraries(raytracing_test PRIVATE stratus_example)
         stratus_add_shader(raytracing_test tests/rays.hlsl cs_6_5 csMain test_rays.comp.spv)
-        add_test(NAME raytracing.vulkan COMMAND raytracing_test)
-        set_tests_properties(raytracing.vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        if(APPLE)
+            add_test(NAME raytracing.metal COMMAND raytracing_test)
+            set_tests_properties(raytracing.metal PROPERTIES SKIP_RETURN_CODE 77)
+        else()
+            add_test(NAME raytracing.vulkan COMMAND raytracing_test)
+            set_tests_properties(raytracing.vulkan PROPERTIES SKIP_RETURN_CODE 77)
+        endif()
     endif()
 
     if(STRATUS_SLANG)

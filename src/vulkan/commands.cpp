@@ -191,17 +191,16 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
     PassLayout layout;
     std::array<VkImageView, kMaxColorTargets> views{};
 
-    const auto found = m_textures.find(desc.target.id);
+    const auto* found = m_textures.find(desc.target.id);
     if (!desc.extraTargets.empty()) {
-        bool valid = desc.extraTargets.size() < kMaxColorTargets && found != m_textures.end() &&
-                     found->second.renderTarget && !found->second.depth;
+        bool valid = desc.extraTargets.size() < kMaxColorTargets && found && found->renderTarget &&
+                     !found->depth;
         for (size_t i = 0; valid && i < desc.extraTargets.size(); ++i) {
-            const auto extra = m_textures.find(desc.extraTargets[i].id);
-            valid = extra != m_textures.end() && extra->second.renderTarget &&
-                    !extra->second.depth &&
-                    extra->second.extent.width == found->second.extent.width &&
-                    extra->second.extent.height == found->second.extent.height &&
-                    extra->second.shape.samples == found->second.shape.samples &&
+            const auto* extra = m_textures.find(desc.extraTargets[i].id);
+            valid = extra && extra->renderTarget && !extra->depth &&
+                    extra->extent.width == found->extent.width &&
+                    extra->extent.height == found->extent.height &&
+                    extra->shape.samples == found->shape.samples &&
                     desc.extraTargets[i].id != desc.target.id;
             for (size_t j = 0; valid && j < i; ++j)
                 valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
@@ -211,17 +210,17 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
             return;
         }
     }
-    if (found != m_textures.end() && found->second.renderTarget && !found->second.depth) {
+    if (found && found->renderTarget && !found->depth) {
         m_target = desc.target.id;
-        view = found->second.view;
-        extent = found->second.extent;
-        transitionTarget(commands, found->second.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        view = found->view;
+        extent = found->extent;
+        transitionTarget(commands, found->image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                          VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         layout.window = false;
-        layout.colors[0] = found->second.shape.format;
-        layout.samples = found->second.shape.samples;
+        layout.colors[0] = found->shape.format;
+        layout.samples = found->shape.samples;
         for (const TextureHandle handle : desc.extraTargets) {
-            const Texture& extra = m_textures.at(handle.id);
+            const Texture& extra = *m_textures.find(handle.id);
             transitionTarget(commands, extra.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             m_extraTargets[layout.colorCount - 1] = handle.id;
@@ -279,7 +278,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
     if (m_passHasDepth) {
         rendering.pDepthAttachment = &depth;
         layout.hasDepth = true;
-        layout.depth = m_textures.at(m_depthTarget).shape.format;
+        layout.depth = m_textures.find(m_depthTarget)->shape.format;
         if (depthAspects(depthFormatFor(layout.depth)) & VK_IMAGE_ASPECT_STENCIL_BIT)
             rendering.pStencilAttachment = &depth;
     }
@@ -296,7 +295,6 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
 }
 
 void VulkanDevice::setViewport(const Viewport& viewport) {
-    const std::lock_guard lock(m_mutex);
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     const VkViewport flipped{viewport.x,        viewport.y + viewport.height,
                              viewport.width,    -viewport.height,
@@ -305,7 +303,6 @@ void VulkanDevice::setViewport(const Viewport& viewport) {
 }
 
 void VulkanDevice::setScissor(const Rect& scissor) {
-    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     const auto clamp = [](int64_t value, uint32_t limit) {
         return static_cast<int32_t>(std::clamp<int64_t>(value, 0, limit));
@@ -329,22 +326,20 @@ void VulkanDevice::endRenderPass() {
     vkCmdEndRendering(commands);
 
     const auto release = [&](uint32_t id) {
-        const auto found = m_textures.find(id);
-        if (found != m_textures.end())
-            transitionTarget(commands, found->second.image,
-                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        const auto* found = m_textures.find(id);
+        if (found)
+            transitionTarget(commands, found->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     };
     release(m_target);
     release(m_resolveTarget);
     for (const uint32_t id : m_extraTargets)
         release(id);
-    const auto depth = m_textures.find(m_depthTarget);
-    if (depth != m_textures.end())
-        transitionDepth(commands, depth->second.image,
-                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    const auto* depth = m_textures.find(m_depthTarget);
+    if (depth)
+        transitionDepth(commands, depth->image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        depthAspects(depthFormatFor(depth->second.shape.format)));
+                        depthAspects(depthFormatFor(depth->shape.format)));
     m_target = 0;
     m_resolveTarget = 0;
     m_extraTargets = {};
@@ -354,46 +349,44 @@ void VulkanDevice::endRenderPass() {
 
 VkImageView VulkanDevice::bindResolve(TextureHandle texture) {
     if (!texture) return VK_NULL_HANDLE;
-    const auto source = m_textures.find(m_target);
-    const auto target = m_textures.find(texture.id);
-    if (source == m_textures.end() || target == m_textures.end() || !target->second.renderTarget) {
+    const auto* source = m_textures.find(m_target);
+    const auto* target = m_textures.find(texture.id);
+    if (!source || !target || !target->renderTarget) {
         logging::error("vk", "samples are resolved from one render target into another");
         return VK_NULL_HANDLE;
     }
-    if (!canResolve(source->second.shape, target->second.shape, "vk")) return VK_NULL_HANDLE;
-    transitionTarget(m_frames[m_frameIndex].commands, target->second.image,
+    if (!canResolve(source->shape, target->shape, "vk")) return VK_NULL_HANDLE;
+    transitionTarget(m_frames[m_frameIndex].commands, target->image,
                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     m_resolveTarget = texture.id;
-    return target->second.view;
+    return target->view;
 }
 
 VkImageView VulkanDevice::bindDepthStencil(TextureHandle texture, VkExtent2D extent) {
     if (!texture) return VK_NULL_HANDLE;
-    const auto found = m_textures.find(texture.id);
-    if (found == m_textures.end() || !found->second.depth ||
-        found->second.extent.width != extent.width ||
-        found->second.extent.height != extent.height) {
+    const auto* found = m_textures.find(texture.id);
+    if (!found || !found->depth || found->extent.width != extent.width ||
+        found->extent.height != extent.height) {
         logging::error("vk", "depth texture is missing or does not match the target size");
         return VK_NULL_HANDLE;
     }
 
-    const uint32_t samples = m_target ? m_textures.at(m_target).shape.samples : 1;
-    if (found->second.shape.samples != samples) {
+    const uint32_t samples = m_target ? m_textures.find(m_target)->shape.samples : 1;
+    if (found->shape.samples != samples) {
         logging::error("vk", "depth texture has other samples than the target");
         return VK_NULL_HANDLE;
     }
 
-    transitionDepth(m_frames[m_frameIndex].commands, found->second.image,
+    transitionDepth(m_frames[m_frameIndex].commands, found->image,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                    depthAspects(depthFormatFor(found->second.shape.format)));
+                    depthAspects(depthFormatFor(found->shape.format)));
     m_depthTarget = texture.id;
-    return found->second.attachmentView;
+    return found->attachmentView;
 }
 
 void VulkanDevice::setStencilReference(uint8_t reference) {
-    const std::lock_guard lock(m_mutex);
     if (!m_inPass) return;
     vkCmdSetStencilReference(m_frames[m_frameIndex].commands, VK_STENCIL_FACE_FRONT_AND_BACK,
                              reference);
@@ -401,26 +394,25 @@ void VulkanDevice::setStencilReference(uint8_t reference) {
 
 void VulkanDevice::setPipeline(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
-    auto found = m_pipelines.find(pipeline.id);
-    if (found == m_pipelines.end()) return;
-    if (found->second.compute) {
+    const auto* found = m_pipelines.find(pipeline.id);
+    if (!found) return;
+    if (found->compute) {
         m_computePipeline = pipeline.id;
         vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_COMPUTE,
-                          found->second.handle);
+                          found->handle);
         return;
     }
     m_pipeline = pipeline.id;
-    m_pipelineMatchesPass = found->second.layout == m_passLayout;
+    m_pipelineMatchesPass = found->layout == m_passLayout;
     if (!m_pipelineMatchesPass) {
         logging::error("vk", "pipeline attachments do not match the render pass");
         return;
     }
     vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                      found->second.handle);
+                      found->handle);
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
-    const std::lock_guard lock(m_mutex);
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
     vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayout, kConstantStages, 0,
@@ -428,31 +420,29 @@ void VulkanDevice::setConstants(std::span<const std::byte> data) {
 }
 
 void VulkanDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const std::lock_guard lock(m_mutex);
     if (slot >= kMaxVertexBuffers) {
         logging::error("vk", "vertex buffer slot is out of range");
         return;
     }
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
+    const auto* found = m_buffers.find(buffer.id);
+    if (!found || found->usage != BufferUsage::Vertex) {
         logging::error("vk", "that buffer is not a vertex buffer");
         m_vertexSlots &= ~(1u << slot);
         return;
     }
     const VkDeviceSize start = offset;
-    vkCmdBindVertexBuffers(m_frames[m_frameIndex].commands, slot, 1, &found->second.handle, &start);
+    vkCmdBindVertexBuffers(m_frames[m_frameIndex].commands, slot, 1, &found->handle, &start);
     m_vertexSlots |= 1u << slot;
 }
 
 void VulkanDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
-    const std::lock_guard lock(m_mutex);
-    const auto found = m_buffers.find(buffer.id);
-    m_hasIndexBuffer = found != m_buffers.end() && found->second.usage == BufferUsage::Index;
+    const auto* found = m_buffers.find(buffer.id);
+    m_hasIndexBuffer = found && found->usage == BufferUsage::Index;
     if (!m_hasIndexBuffer) {
         logging::error("vk", "that buffer is not an index buffer");
         return;
     }
-    vkCmdBindIndexBuffer(m_frames[m_frameIndex].commands, found->second.handle, offset,
+    vkCmdBindIndexBuffer(m_frames[m_frameIndex].commands, found->handle, offset,
                          type == IndexType::Uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
 }
 
@@ -463,9 +453,9 @@ bool VulkanDevice::isTarget(uint32_t texture) const {
 
 bool VulkanDevice::prepareDraw() {
     if (!m_inPass || !m_pipelineMatchesPass) return false;
-    const auto pipeline = m_pipelines.find(m_pipeline);
-    if (pipeline == m_pipelines.end()) return false;
-    if ((pipeline->second.vertexSlots & m_vertexSlots) != pipeline->second.vertexSlots) {
+    const auto* pipeline = m_pipelines.find(m_pipeline);
+    if (!pipeline) return false;
+    if ((pipeline->vertexSlots & m_vertexSlots) != pipeline->vertexSlots) {
         logging::error("vk", "draw is missing a vertex buffer");
         return false;
     }
@@ -494,11 +484,12 @@ void VulkanDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
 
 void VulkanDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
     const std::lock_guard lock(m_mutex);
-    if (!m_recording || m_inPass || !m_pipelines.contains(m_computePipeline)) {
+    const auto* pipeline = m_pipelines.find(m_computePipeline);
+    if (!m_recording || m_inPass || !pipeline) {
         logging::error("vk", "dispatch needs a compute pipeline, outside a render pass");
         return;
     }
-    if (m_pipelines.at(m_computePipeline).tracesRays && !isSceneBuilt()) {
+    if (pipeline->tracesRays && !isSceneBuilt()) {
         logging::error("vk", "dispatch needs an acceleration structure built this frame");
         return;
     }
@@ -506,14 +497,11 @@ void VulkanDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ
 
     std::vector<const Texture*> written;
     for (const uint32_t id : m_boundStorage) {
-        const auto found = m_textures.find(id);
-        if (found == m_textures.end() ||
-            std::ranges::find(written, &found->second) != written.end())
-            continue;
-        written.push_back(&found->second);
+        const auto* found = m_textures.find(id);
+        if (!found || std::ranges::find(written, found) != written.end()) continue;
+        written.push_back(found);
     }
-    const auto fallback = m_textures.find(m_defaultStorage.id);
-    written.push_back(&fallback->second);
+    written.push_back(m_textures.find(m_defaultStorage.id));
 
     const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     const auto move = [&](VkImageLayout from, VkImageLayout to) {

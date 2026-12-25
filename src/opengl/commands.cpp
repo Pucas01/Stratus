@@ -103,16 +103,14 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     m_extraTargets = {};
     PassLayout layout;
 
-    const auto found = m_textures.find(desc.target.id);
+    const Texture* found = m_textures.find(desc.target.id);
     if (!desc.extraTargets.empty()) {
-        bool valid = desc.extraTargets.size() < kMaxColorTargets && found != m_textures.end() &&
-                     found->second.framebuffer;
+        bool valid = desc.extraTargets.size() < kMaxColorTargets && found && found->framebuffer;
         for (size_t i = 0; valid && i < desc.extraTargets.size(); ++i) {
-            const auto extra = m_textures.find(desc.extraTargets[i].id);
-            valid = extra != m_textures.end() && extra->second.framebuffer &&
-                    extra->second.width == found->second.width &&
-                    extra->second.height == found->second.height &&
-                    extra->second.shape.samples == found->second.shape.samples &&
+            const Texture* extra = m_textures.find(desc.extraTargets[i].id);
+            valid = extra && extra->framebuffer && extra->width == found->width &&
+                    extra->height == found->height &&
+                    extra->shape.samples == found->shape.samples &&
                     desc.extraTargets[i].id != desc.target.id;
             for (size_t j = 0; valid && j < i; ++j)
                 valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
@@ -122,16 +120,16 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
             return;
         }
     }
-    if (found != m_textures.end() && found->second.framebuffer) {
+    if (found && found->framebuffer) {
         m_target = desc.target.id;
-        framebuffer = found->second.framebuffer;
-        width = found->second.width;
-        height = found->second.height;
+        framebuffer = found->framebuffer;
+        width = found->width;
+        height = found->height;
         layout.window = false;
-        layout.colors[0] = found->second.shape.format;
-        layout.samples = found->second.shape.samples;
+        layout.colors[0] = found->shape.format;
+        layout.samples = found->shape.samples;
         for (const TextureHandle handle : desc.extraTargets) {
-            const Texture& extra = m_textures.at(handle.id);
+            const Texture& extra = *m_textures.find(handle.id);
             m_extraTargets[layout.colorCount - 1] = handle.id;
             layout.colors[layout.colorCount++] = extra.shape.format;
         }
@@ -153,9 +151,9 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
             const bool used = i < layout.colorCount;
             if (used) buffers[i] = GL_COLOR_ATTACHMENT0 + i;
             if (i == 0) continue;
-            const GLuint name = used ? m_textures.at(m_extraTargets[i - 1]).name : 0;
-            m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i,
-                                      found->second.target, name, 0);
+            const GLuint name = used ? m_textures.find(m_extraTargets[i - 1])->name : 0;
+            m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, found->target, name,
+                                      0);
         }
         m_gl.DrawBuffers(static_cast<GLsizei>(layout.colorCount), buffers.data());
     }
@@ -169,7 +167,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
     attachResolve(desc.resolveTarget);
     if (m_passHasDepth) {
         layout.hasDepth = true;
-        layout.depth = m_textures.at(m_depthTarget).shape.format;
+        layout.depth = m_textures.find(m_depthTarget)->shape.format;
     }
     m_passLayout = layout;
     m_stencilReference = 0;
@@ -195,13 +193,13 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
 
 void OpenGLDevice::attachResolve(TextureHandle texture) {
     if (!texture) return;
-    const auto source = m_textures.find(m_target);
-    const auto target = m_textures.find(texture.id);
-    if (source == m_textures.end() || target == m_textures.end() || !target->second.framebuffer) {
+    const Texture* source = m_textures.find(m_target);
+    const Texture* target = m_textures.find(texture.id);
+    if (!source || !target || !target->framebuffer) {
         logging::error("gl", "samples are resolved from one render target into another");
         return;
     }
-    if (canResolve(source->second.shape, target->second.shape, "gl")) m_resolveTarget = texture.id;
+    if (canResolve(source->shape, target->shape, "gl")) m_resolveTarget = texture.id;
 }
 
 void OpenGLDevice::copySamples(const Texture& source, GLuint target) {
@@ -224,42 +222,41 @@ void OpenGLDevice::copySamples(const Texture& source, GLuint target) {
 
 bool OpenGLDevice::generateMipmaps(TextureHandle texture) {
     const Scope scope(*this);
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found) {
         logging::error("gl", "mipmaps are generated inside a frame, outside a pass");
         return false;
     }
-    const TextureShape& shape = found->second.shape;
+    const TextureShape& shape = found->shape;
     if (shape.levels < 2 || isCompressed(shape.format) || shape.format == TextureFormat::R32Uint ||
         shape.format == TextureFormat::R16Snorm || (m_es && !isFilterable(shape.format))) {
         logging::error("gl", "mipmaps cannot be generated for this texture");
         return false;
     }
-    m_gl.BindTexture(found->second.target, found->second.name);
-    m_gl.GenerateMipmap(found->second.target);
+    m_gl.BindTexture(found->target, found->name);
+    m_gl.GenerateMipmap(found->target);
     return true;
 }
 
 bool OpenGLDevice::blit(const BlitDesc& desc) {
     const Scope scope(*this);
-    const auto source = m_textures.find(desc.source.id);
-    const auto target = m_textures.find(desc.target.id);
+    Texture* source = m_textures.find(desc.source.id);
+    const Texture* target = m_textures.find(desc.target.id);
     const bool window = !desc.target;
-    if (!m_recording || m_inPass || source == m_textures.end() ||
+    if (!m_recording || m_inPass || !source ||
         (window ? m_headless
-                : target == m_textures.end() ||
-                      (!target->second.framebuffer && !target->second.depth) ||
+                : !target || (!target->framebuffer && !target->depth) ||
                       desc.target.id == desc.source.id)) {
         logging::error("gl", "a blit copies a texture into another render target, outside a pass");
         return false;
     }
     const TextureShape windowShape{TextureFormat::RGBA8, m_width, m_height};
-    const Texture& input = source->second;
-    const TextureShape& outputShape = window ? windowShape : target->second.shape;
+    const Texture& input = *source;
+    const TextureShape& outputShape = window ? windowShape : target->shape;
     Rect from;
     Rect to;
     if (!resolveBlit(desc, input.shape, outputShape, "gl", from, to)) return false;
-    const GLuint pixels = resolveSamples(source->second);
+    const GLuint pixels = resolveSamples(*source);
 
     const GLenum attachment = !input.depth ? GL_COLOR_ATTACHMENT0
                               : input.shape.format == TextureFormat::Depth32F
@@ -274,8 +271,7 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
     m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, pixels, 0);
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, window ? m_framebuffer : m_copyFramebuffers[1]);
     if (!window)
-        m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D,
-                                  target->second.name, 0);
+        m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, target->name, 0);
 
     m_gl.Disable(GL_SCISSOR_TEST);
     if (!m_es) m_gl.Enable(GL_FRAMEBUFFER_SRGB);
@@ -317,10 +313,9 @@ void OpenGLDevice::endRenderPass() {
     for (; m_groups.inPass > 0; --m_groups.inPass)
         emitPopGroup();
     m_inPass = false;
-    const auto source = m_textures.find(m_target);
-    const auto resolved = m_textures.find(m_resolveTarget);
-    if (source != m_textures.end() && resolved != m_textures.end())
-        copySamples(source->second, resolved->second.name);
+    const Texture* source = m_textures.find(m_target);
+    const Texture* resolved = m_textures.find(m_resolveTarget);
+    if (source && resolved) copySamples(*source, resolved->name);
     if (!m_es) m_gl.Disable(GL_FRAMEBUFFER_SRGB);
     m_target = 0;
     m_resolveTarget = 0;
@@ -330,9 +325,9 @@ void OpenGLDevice::endRenderPass() {
 
 void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
     const Scope scope(*this);
-    const auto found = m_pipelines.find(pipeline.id);
-    if (found == m_pipelines.end()) return;
-    if (!(found->second.layout == m_passLayout)) {
+    const Pipeline* found = m_pipelines.find(pipeline.id);
+    if (!found) return;
+    if (!(found->layout == m_passLayout)) {
         logging::error("gl", "pipeline attachments do not match the render pass");
         m_pipeline = 0;
         return;
@@ -353,9 +348,8 @@ void OpenGLDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
 void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const Scope scope(*this);
     if (slot >= kMaxBufferSlots) return;
-    const auto found = m_buffers.find(buffer.id);
-    if (offset % kStorageOffsetAlignment != 0 ||
-        (found != m_buffers.end() && offset >= found->second.size)) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (offset % kStorageOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("gl", "storage buffer offset is out of range or not aligned");
         return;
     }
@@ -366,9 +360,8 @@ void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
 void OpenGLDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const Scope scope(*this);
     if (slot >= kMaxUniformSlots) return;
-    const auto found = m_buffers.find(buffer.id);
-    if (offset % kUniformOffsetAlignment != 0 ||
-        (found != m_buffers.end() && offset >= found->second.size)) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (offset % kUniformOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("gl", "uniform buffer offset is out of range or not aligned");
         return;
     }
@@ -392,29 +385,29 @@ bool OpenGLDevice::isTarget(uint32_t texture) const {
 void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
     for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit) {
         const SamplerBinding& binding = pipeline.samplers[unit];
-        auto texture = m_textures.find(m_boundTextures[binding.textureSlot]);
-        if (texture == m_textures.end() || isTarget(texture->first) ||
-            texture->first == m_depthTarget || texture->second.shape.samples != 1)
+        const uint32_t textureId = m_boundTextures[binding.textureSlot];
+        const Texture* texture = m_textures.find(textureId);
+        if (!texture || isTarget(textureId) || textureId == m_depthTarget ||
+            texture->shape.samples != 1)
             texture = m_textures.find(binding.cube    ? m_defaultTextureCube.id
                                       : binding.array ? m_defaultTextureArray.id
                                                       : m_defaultTexture.id);
-        auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
-        if (sampler == m_samplers.end()) sampler = m_samplers.find(m_defaultSampler.id);
-        const TextureFormat format = texture->second.shape.format;
-        if (texture->second.depth || format == TextureFormat::R32Uint ||
-            (m_es && !isFilterable(format)))
+        const GLuint* sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
+        if (!sampler) sampler = m_samplers.find(m_defaultSampler.id);
+        const TextureFormat format = texture->shape.format;
+        if (texture->depth || format == TextureFormat::R32Uint || (m_es && !isFilterable(format)))
             sampler = m_samplers.find(m_nearestSampler.id);
 
         BoundUnit uncached;
         BoundUnit& bound = unit < m_applied.units.size() ? m_applied.units[unit] : uncached;
-        if (bound.texture != texture->second.name) {
+        if (bound.texture != texture->name) {
             m_gl.ActiveTexture(GL_TEXTURE0 + static_cast<GLenum>(unit));
-            m_gl.BindTexture(texture->second.target, texture->second.name);
-            bound.texture = texture->second.name;
+            m_gl.BindTexture(texture->target, texture->name);
+            bound.texture = texture->name;
         }
-        if (bound.sampler != sampler->second) {
-            m_gl.BindSampler(static_cast<GLuint>(unit), sampler->second);
-            bound.sampler = sampler->second;
+        if (bound.sampler != *sampler) {
+            m_gl.BindSampler(static_cast<GLuint>(unit), *sampler);
+            bound.sampler = *sampler;
         }
     }
 }
@@ -425,13 +418,13 @@ void OpenGLDevice::bindBuffers() {
         m_applied.constants = true;
     }
     for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
-        auto buffer = m_buffers.find(m_boundBuffers[slot]);
+        const Buffer* buffer = m_buffers.find(m_boundBuffers[slot]);
         size_t offset = m_boundOffsets[slot];
-        if (buffer == m_buffers.end() || buffer->second.usage != BufferUsage::Storage) {
+        if (!buffer || buffer->usage != BufferUsage::Storage) {
             buffer = m_buffers.find(m_defaultBuffer.id);
             offset = 0;
         }
-        const BoundRange range{buffer->second.name, offset, buffer->second.size - offset};
+        const BoundRange range{buffer->name, offset, buffer->size - offset};
         if (m_applied.storage[slot] == range) continue;
         m_applied.storage[slot] = range;
         m_gl.BindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, range.buffer,
@@ -439,14 +432,14 @@ void OpenGLDevice::bindBuffers() {
                              static_cast<GLsizeiptr>(range.size));
     }
     for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
-        auto buffer = m_buffers.find(m_boundUniforms[slot]);
+        const Buffer* buffer = m_buffers.find(m_boundUniforms[slot]);
         size_t offset = m_boundUniformOffsets[slot];
-        if (buffer == m_buffers.end() || buffer->second.usage != BufferUsage::Uniform) {
+        if (!buffer || buffer->usage != BufferUsage::Uniform) {
             buffer = m_buffers.find(m_defaultUniform.id);
             offset = 0;
         }
-        const BoundRange range{buffer->second.name, offset,
-                               std::min(buffer->second.size - offset, m_maxUniformRange)};
+        const BoundRange range{buffer->name, offset,
+                               std::min(buffer->size - offset, m_maxUniformRange)};
         if (m_applied.uniforms[slot] == range) continue;
         m_applied.uniforms[slot] = range;
         m_gl.BindBufferRange(GL_UNIFORM_BUFFER, kUniformBindingBase + slot, range.buffer,
@@ -461,8 +454,8 @@ void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t 
         logging::error("gl", "vertex buffer slot is out of range");
         return;
     }
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->usage != BufferUsage::Vertex) {
         logging::error("gl", "that buffer is not a vertex buffer");
         m_vertexBindings[slot] = {};
         return;
@@ -472,8 +465,8 @@ void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t 
 
 void OpenGLDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
     const Scope scope(*this);
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.usage != BufferUsage::Index) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->usage != BufferUsage::Index) {
         logging::error("gl", "that buffer is not an index buffer");
         m_indexBinding = {};
         return;
@@ -486,8 +479,8 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
     uint32_t enabled = 0;
     for (const VertexAttribute& attribute : pipeline.attributes) {
         const VertexBinding& binding = m_vertexBindings[attribute.buffer];
-        const auto buffer = m_buffers.find(binding.buffer);
-        if (buffer == m_buffers.end()) {
+        const Buffer* buffer = m_buffers.find(binding.buffer);
+        if (!buffer) {
             logging::error("gl", "draw is missing a vertex buffer");
             return false;
         }
@@ -497,7 +490,7 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
 
         const uint32_t location = attribute.location;
         enabled |= 1u << location;
-        const BoundAttribute wanted{buffer->second.name, offset, layout.stride, attribute.format,
+        const BoundAttribute wanted{buffer->name, offset, layout.stride, attribute.format,
                                     layout.perInstance};
         if (m_applied.attributes[location] == wanted) continue;
         m_applied.attributes[location] = wanted;
@@ -533,9 +526,9 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
 }
 
 const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) {
-    const auto found = m_pipelines.find(m_pipeline);
-    if (!m_inPass || found == m_pipelines.end()) return nullptr;
-    const Pipeline& pipeline = found->second;
+    const Pipeline* found = m_pipelines.find(m_pipeline);
+    if (!m_inPass || !found) return nullptr;
+    const Pipeline& pipeline = *found;
 
     if (m_applied.pipeline != m_pipeline) {
         m_gl.UseProgram(pipeline.program);
@@ -566,8 +559,8 @@ void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t f
 void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                                int32_t vertexOffset, uint32_t firstInstance) {
     const Scope scope(*this);
-    const auto indices = m_buffers.find(m_indexBinding.buffer);
-    if (indices == m_buffers.end()) {
+    const Buffer* indices = m_buffers.find(m_indexBinding.buffer);
+    if (!indices) {
         logging::error("gl", "indexed draw without an index buffer");
         return;
     }
@@ -577,9 +570,9 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
     const bool small = m_indexType == IndexType::Uint16;
     const size_t indexSize = small ? sizeof(uint16_t) : sizeof(uint32_t);
     const size_t offset = m_indexBinding.offset + static_cast<size_t>(firstIndex) * indexSize;
-    if (m_applied.indexBuffer != indices->second.name) {
-        m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->second.name);
-        m_applied.indexBuffer = indices->second.name;
+    if (m_applied.indexBuffer != indices->name) {
+        m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->name);
+        m_applied.indexBuffer = indices->name;
     }
     m_gl.DrawElementsInstancedBaseVertex(
         drawMode(pipeline->topology), static_cast<GLsizei>(indexCount),

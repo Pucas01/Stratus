@@ -2,6 +2,7 @@
 
 #include "debug_groups.h"
 #include "gpu_timer.h"
+#include "handle_table.h"
 #include "metal/translate.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -10,19 +11,22 @@
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
-#include <atomic>
-#include <memory>
 
 #include <array>
+#include <atomic>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <span>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace stratus::metal {
 
-inline constexpr uint32_t kFramesInFlight = 2;
+inline constexpr uint32_t kFramesInFlight = 3;
 inline constexpr MTL::PixelFormat kWindowFormat = MTL::PixelFormatBGRA8Unorm;
 
 template <typename T> NS::SharedPtr<T> own(T* object) {
@@ -31,6 +35,10 @@ template <typename T> NS::SharedPtr<T> own(T* object) {
 
 template <typename T> NS::SharedPtr<T> keep(T* object) {
     return NS::RetainPtr(object);
+}
+
+inline NS::String* metalString(const char* text) {
+    return NS::String::string(text, NS::UTF8StringEncoding);
 }
 
 class AutoreleasePool {
@@ -59,6 +67,9 @@ public:
     SamplerHandle createSampler(const SamplerDesc& desc) override;
     ShaderHandle createShader(const ShaderDesc& desc) override;
     PipelineHandle createPipeline(const PipelineDesc& desc) override;
+    PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
+    AccelerationStructureHandle createAccelerationStructure(uint32_t maxTriangles) override;
+    void destroy(AccelerationStructureHandle structure) override;
     void destroy(BufferHandle buffer) override;
     void destroy(TextureHandle texture) override;
     void destroy(SamplerHandle sampler) override;
@@ -67,6 +78,8 @@ public:
     void destroy(ReadbackHandle readback) override;
 
     bool supportsFormat(TextureFormat format) const override;
+    bool supportsCompute() const override { return true; }
+    bool supportsStorage(TextureFormat format) const override;
     bool supportsWireframe() const override { return true; }
     bool supportsDepthClamp() const override { return true; }
     uint32_t maxSamples() const override;
@@ -89,6 +102,8 @@ public:
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
+    void setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) override;
+    void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
     void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
@@ -99,6 +114,11 @@ public:
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
     bool generateMipmaps(TextureHandle texture) override;
+    bool clearTexture(TextureHandle texture, Color value) override;
+    bool buildAccelerationStructure(AccelerationStructureHandle structure,
+                                    std::span<const float> positions,
+                                    uint32_t opaqueTriangles) override;
+    void setAccelerationStructure(AccelerationStructureHandle structure) override;
     bool blit(const BlitDesc& desc) override;
     ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
     ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
@@ -121,19 +141,31 @@ private:
         NS::SharedPtr<MTL::Texture> handle;
         bool renderTarget = false;
         bool depth = false;
+        bool storage = false;
+        bool memoryless = false;
+        TextureType type = TextureType::Texture2D;
         TextureShape shape;
         NS::SharedPtr<MTL::Texture> resolved;
+        std::vector<NS::SharedPtr<MTL::Texture>> mipViews;
     };
 
     struct Shader {
         NS::SharedPtr<MTL::Function> function;
         ShaderStage stage = ShaderStage::Vertex;
+        ResourceMask used;
+        uint32_t localSizeX = 1;
+        uint32_t localSizeY = 1;
+        uint32_t localSizeZ = 1;
     };
 
     struct Pipeline {
         NS::SharedPtr<MTL::RenderPipelineState> state;
         NS::SharedPtr<MTL::DepthStencilState> depthStencil;
+        NS::SharedPtr<MTL::ComputePipelineState> computeState;
         PassLayout layout;
+        ResourceMask vertexMask;
+        ResourceMask fragmentMask;
+        ResourceMask computeMask;
         uint32_t vertexSlots = 0;
         MTL::PrimitiveType primitive = MTL::PrimitiveTypeTriangle;
         MTL::CullMode cull = MTL::CullModeNone;
@@ -141,6 +173,8 @@ private:
         MTL::DepthClipMode depthClip = MTL::DepthClipModeClip;
         float depthBias = 0.0f;
         float slopeBias = 0.0f;
+        MTL::Size threadgroupSize{1, 1, 1};
+        bool compute = false;
     };
 
     struct Readback {
@@ -148,34 +182,126 @@ private:
         NS::SharedPtr<MTL::CommandBuffer> commands;
     };
 
-    struct VertexBinding {
-        uint32_t buffer = 0;
+    struct SceneFrame {
+        NS::SharedPtr<MTL::Buffer> vertices;
+        NS::SharedPtr<MTL::Buffer> instances;
+        NS::SharedPtr<MTL::Buffer> scratch;
+        NS::SharedPtr<MTL::AccelerationStructure> bottom;
+        NS::SharedPtr<MTL::AccelerationStructure> top;
+        uint64_t builtFrame = 0;
+    };
+
+    struct Scene {
+        uint32_t maxTriangles = 0;
+        std::array<SceneFrame, kFramesInFlight> frames;
+    };
+
+    struct BufferBinding {
+        uint32_t id = 0;
         uint32_t offset = 0;
+        MTL::Buffer* handle = nullptr;
+    };
+
+    struct StorageBinding {
+        uint32_t texture = 0;
+        uint32_t mipLevel = 0;
+    };
+
+    struct DirtyMask {
+        uint32_t textures = 0;
+        uint32_t samplers = 0;
+        uint32_t storageBuffers = 0;
+        uint32_t uniformBuffers = 0;
+        bool constants = false;
+
+        void markAll() {
+            textures = ~0u;
+            samplers = ~0u;
+            storageBuffers = ~0u;
+            uniformBuffers = ~0u;
+            constants = true;
+        }
+
+        bool anyFor(const ResourceMask& used) const {
+            return (textures & used.textures) != 0 || (samplers & used.samplers) != 0 ||
+                   (storageBuffers & used.storageBuffers) != 0 ||
+                   (uniformBuffers & used.uniformBuffers) != 0 ||
+                   (constants && used.constantBytes != 0);
+        }
+
+        ResourceMask take(const ResourceMask& used) {
+            const ResourceMask active{
+                .textures = textures & used.textures,
+                .samplers = samplers & used.samplers,
+                .storageBuffers = storageBuffers & used.storageBuffers,
+                .uniformBuffers = uniformBuffers & used.uniformBuffers,
+                .constantBytes = constants ? used.constantBytes : 0,
+            };
+            textures &= ~used.textures;
+            samplers &= ~used.samplers;
+            storageBuffers &= ~used.storageBuffers;
+            uniformBuffers &= ~used.uniformBuffers;
+            if (used.constantBytes > 0) constants = false;
+            return active;
+        }
     };
 
     MetalDevice() = default;
 
     BufferHandle makeBuffer(const BufferDesc& desc);
     TextureHandle makeTexture(const TextureDesc& desc);
-    PipelineHandle makePipeline(const PipelineDesc& desc);
     void emitPushGroup(const char* name);
     void emitPopGroup();
+    bool canSample() const {
+        return m_encoder ? m_supportsDrawTimers : m_supportsStageTimers;
+    }
 
     bool init(const DeviceDesc& desc);
+    void initBinaryArchive(const char* cacheDirectory);
+    void saveBinaryArchive();
+    void initTimers();
+    void sampleTimestamp(uint32_t queryIndex);
+    void resolveFrameTimers(uint32_t frameIndex, MTL::CommandBuffer* previous);
     bool createDefaultResources();
     bool createBlitLibrary();
+    bool createEmptyScene();
     MTL::RenderPipelineState* blitPipeline(MTL::PixelFormat format);
-    BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient);
+    BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
+                                MTL::ResourceOptions options);
+    BufferBinding stageUpload(std::span<const std::byte> data);
+    bool uploadBuffer(MTL::Buffer* dest, uint32_t offset, std::span<const std::byte> data);
+    template <typename Descriptor> void recordArchive(Descriptor* descriptor);
     void watch(MTL::CommandBuffer* commands, const char* what);
     bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait = false);
     uint32_t sampleCounts() const;
     bool clearSamples(MTL::Texture* texture);
     MTL::Texture* resolveSamples(Texture& texture);
-    void attachResolve(MTL::RenderPassColorAttachmentDescriptor* color, TextureHandle target);
+    void attachResolve(MTL::RenderPassColorAttachmentDescriptor* color, TextureHandle target,
+                       bool discardMultisample);
     void recordReadback(MTL::BlitCommandEncoder* encoder, const Texture& texture,
                         MTL::Buffer* buffer, std::span<const Rect> areas);
+    MTL::Texture* acquireWindowTexture();
+    MTL::ComputeCommandEncoder* ensureComputeEncoder(MTL::ComputePipelineState* pipeline);
+    void endComputePass();
+    void clearPipeline() {
+        m_pipeline = 0;
+        m_activePipeline = nullptr;
+        m_pipelineMatchesPass = false;
+    }
+    void markDirty(uint32_t DirtyMask::*field, uint32_t mask) {
+        m_dirtyVertex.*field |= mask;
+        m_dirtyFragment.*field |= mask;
+        m_dirtyCompute.*field |= mask;
+    }
+    MTL::Texture* resolveTextureBinding(uint32_t slot, bool checkTargets) const;
+    MTL::SamplerState* resolveSamplerBinding(uint32_t slot) const;
+    template <typename SetTexture, typename SetSampler, typename SetBuffer, typename SetBytes>
+    void bindResources(const ResourceMask& mask, bool checkTargets, SetTexture&& setTexture,
+                       SetSampler&& setSampler, SetBuffer&& setBuffer, SetBytes&& setBytes);
+    bool setBufferSlot(uint32_t slot, uint32_t alignment, BufferUsage usage, BufferHandle buffer,
+                       uint32_t offset, std::span<BufferBinding> bindings, const char* kind);
     void resetBindings();
-    void flushBindings();
+    void flushBindings(const Pipeline& pipeline);
     bool prepareDraw();
     bool isTarget(uint32_t texture) const;
 
@@ -188,16 +314,38 @@ private:
     NS::SharedPtr<CA::MetalDrawable> m_drawable;
     NS::SharedPtr<MTL::CommandBuffer> m_commands;
     NS::SharedPtr<MTL::RenderCommandEncoder> m_encoder;
+    NS::SharedPtr<MTL::ComputeCommandEncoder> m_computeEncoder;
+    MTL::ComputePipelineState* m_computePipelineHandle = nullptr;
     NS::SharedPtr<MTL::Library> m_blitLibrary;
-    std::unordered_map<uint32_t, NS::SharedPtr<MTL::RenderPipelineState>> m_blitPipelines;
+    NS::SharedPtr<MTL::SamplerState> m_blitSamplerNearest;
+    NS::SharedPtr<MTL::SamplerState> m_blitSamplerLinear;
+    NS::SharedPtr<MTL::ComputePipelineState> m_copyBytes;
+    NS::SharedPtr<MTL::ComputePipelineState> m_clearFloat2D;
+    NS::SharedPtr<MTL::ComputePipelineState> m_clearFloat2DArray;
+    NS::SharedPtr<MTL::ComputePipelineState> m_clearUint2D;
+    NS::SharedPtr<MTL::ComputePipelineState> m_clearUint2DArray;
+    std::vector<std::pair<MTL::PixelFormat, NS::SharedPtr<MTL::RenderPipelineState>>>
+        m_blitPipelines;
+
+    NS::SharedPtr<MTL::BinaryArchive> m_binaryArchive;
+    std::filesystem::path m_archivePath;
+    bool m_archiveDirty = false;
 
     std::array<NS::SharedPtr<MTL::CommandBuffer>, kFramesInFlight> m_submitted;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<TransientPool, kFramesInFlight> m_staging;
+    std::array<NS::SharedPtr<MTL::CounterSampleBuffer>, kFramesInFlight> m_counterBuffers;
+    std::array<TimerSpans, kFramesInFlight> m_timerSpans;
+    std::array<MTL::Timestamp, kFramesInFlight> m_frameCpuStart{};
+    std::array<MTL::Timestamp, kFramesInFlight> m_frameGpuStart{};
+    bool m_supportsStageTimers = false;
+    bool m_supportsDrawTimers = false;
     uint32_t m_frameIndex = 0;
+    uint64_t m_frameNumber = 0;
 
     uint32_t m_width = 0;
     uint32_t m_height = 0;
+    bool m_layerDirty = true;
     bool m_headless = false;
     DebugGroups m_groups;
     std::vector<GpuTiming> m_timings;
@@ -215,34 +363,57 @@ private:
     uint32_t m_passHeight = 0;
     bool m_emptyScissor = false;
 
+    bool m_hasViewport = false;
+    Viewport m_viewport{};
+    bool m_hasScissor = false;
+    MTL::ScissorRect m_scissor{};
+    bool m_hasStencilReference = false;
+    uint8_t m_stencilReference = 0;
+
     uint32_t m_pipeline = 0;
+    uint32_t m_computePipeline = 0;
+    const Pipeline* m_activePipeline = nullptr;
     bool m_pipelineMatchesPass = false;
-    std::array<VertexBinding, kMaxVertexBuffers> m_vertexBuffers{};
+    std::array<BufferBinding, kMaxVertexBuffers> m_vertexBuffers{};
     uint32_t m_vertexSlots = 0;
-    uint32_t m_indexBuffer = 0;
-    uint32_t m_indexOffset = 0;
+    BufferBinding m_indexBuffer{};
     IndexType m_indexType = IndexType::Uint16;
 
     std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
     std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
-    std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
-    std::array<uint32_t, kMaxBufferSlots> m_boundOffsets{};
-    std::array<uint32_t, kMaxUniformSlots> m_boundUniforms{};
-    std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
+    std::array<BufferBinding, kMaxBufferSlots> m_boundBuffers{};
+    std::array<BufferBinding, kMaxUniformSlots> m_boundUniforms{};
+    std::array<StorageBinding, kMaxStorageTextureSlots> m_boundStorageTextures{};
+    uint32_t m_boundScene = 0;
     std::array<std::byte, kMaxConstantBytes> m_constants{};
-    bool m_dirty = true;
+    size_t m_constantSize = 0;
+
+    DirtyMask m_dirtyVertex;
+    DirtyMask m_dirtyFragment;
+    DirtyMask m_dirtyCompute;
+    uint32_t m_dirtyVertexBuffers = 0;
+    uint32_t m_dirtyStorageTextures = 0;
+    bool m_dirtyScene = false;
 
     TextureHandle m_defaultTexture;
+    TextureHandle m_defaultStorageTexture;
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
     BufferHandle m_defaultUniform;
-    std::unordered_map<uint32_t, Texture> m_textures;
-    std::unordered_map<uint32_t, NS::SharedPtr<MTL::SamplerState>> m_samplers;
-    std::unordered_map<uint32_t, Buffer> m_buffers;
-    std::unordered_map<uint32_t, Shader> m_shaders;
-    std::unordered_map<uint32_t, Pipeline> m_pipelines;
-    std::unordered_map<uint32_t, Readback> m_readbacks;
-    uint32_t m_nextId = 1;
+    MTL::Texture* m_defaultTextureHandle = nullptr;
+    MTL::Texture* m_defaultStorageTextureHandle = nullptr;
+    MTL::SamplerState* m_defaultSamplerHandle = nullptr;
+    MTL::Buffer* m_defaultBufferHandle = nullptr;
+    MTL::Buffer* m_defaultUniformHandle = nullptr;
+    NS::SharedPtr<MTL::AccelerationStructure> m_emptyScene;
+
+    HandleTable<Texture> m_textures;
+    HandleTable<NS::SharedPtr<MTL::SamplerState>> m_samplers;
+    HandleTable<Buffer> m_buffers;
+    HandleTable<Shader> m_shaders;
+    HandleTable<Pipeline> m_pipelines;
+    HandleTable<Readback> m_readbacks;
+    HandleTable<Scene> m_scenes;
 };
 
 } // namespace stratus::metal

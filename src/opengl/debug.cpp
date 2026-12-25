@@ -24,7 +24,8 @@ BufferHandle OpenGLDevice::createBuffer(const BufferDesc& desc) {
     const BufferHandle handle = makeBuffer(desc);
     if (handle && desc.name) {
         const Scope scope(*this);
-        setName(GL_BUFFER, m_buffers.at(handle.id).name, desc.name);
+        if (const Buffer* buffer = m_buffers.find(handle.id))
+            setName(GL_BUFFER, buffer->name, desc.name);
     }
     return handle;
 }
@@ -33,9 +34,9 @@ TextureHandle OpenGLDevice::createTexture(const TextureDesc& desc) {
     const TextureHandle handle = makeTexture(desc);
     if (handle && desc.name) {
         const Scope scope(*this);
-        const Texture& texture = m_textures.at(handle.id);
-        setName(texture.target == GL_RENDERBUFFER ? GL_RENDERBUFFER : GL_TEXTURE, texture.name,
-                desc.name);
+        if (const Texture* texture = m_textures.find(handle.id))
+            setName(texture->target == GL_RENDERBUFFER ? GL_RENDERBUFFER : GL_TEXTURE,
+                    texture->name, desc.name);
     }
     return handle;
 }
@@ -44,7 +45,8 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
     const PipelineHandle handle = makePipeline(desc);
     if (handle && desc.name) {
         const Scope scope(*this);
-        setName(GL_PROGRAM, m_pipelines.at(handle.id).program, desc.name);
+        if (const Pipeline* pipeline = m_pipelines.find(handle.id))
+            setName(GL_PROGRAM, pipeline->program, desc.name);
     }
     return handle;
 }
@@ -106,11 +108,11 @@ void OpenGLDevice::popGroup() {
 MemoryStats OpenGLDevice::memoryStats() {
     const std::lock_guard lock(m_mutex);
     MemoryStats stats;
-    for (const auto& [id, buffer] : m_buffers)
-        stats.bufferBytes += buffer.size;
-    for (const auto& [id, texture] : m_textures)
+    m_buffers.forEach([&](const Buffer& buffer) { stats.bufferBytes += buffer.size; });
+    m_textures.forEach([&](const Texture& texture) {
         stats.textureBytes +=
             textureDataBytes(texture.shape, texture.shape.levels) * texture.shape.samples;
+    });
     return stats;
 }
 

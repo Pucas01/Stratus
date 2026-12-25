@@ -357,7 +357,7 @@ struct DeviceDesc {
     bool transparent = false;
     /// Measure the GPU time of each frame and debug group, for Device::timings.
     bool gpuTimings = false;
-    /// folder for compiled shaders, used by D3D12.
+    /// Folder for compiled shaders and pipelines, used by D3D12 and Metal.
     const char* cacheDirectory = nullptr;
     /// Texture binding slots, from 1 to kMaxTextureSlots. Lower it if the app needs fewer.
     uint32_t textureSlots = kMaxTextureSlots;
@@ -394,6 +394,8 @@ struct TextureDesc {
     ComponentMapping swizzle{};
     /// Above one makes a multisampled render target, which takes no data.
     uint32_t samples = 1;
+    /// Keep a render target in tile memory only, without backing RAM, where supported.
+    bool memoryless = false;
     /// name shown in graphics debuggers such as RenderDoc. Optional.
     const char* name = nullptr;
 };
@@ -540,6 +542,10 @@ struct RenderPassDesc {
     std::span<const TextureHandle> extraTargets;
     /// Receives the resolved samples of a multisampled first target.
     TextureHandle resolveTarget;
+    /// Drop the depth and stencil contents when the pass ends.
+    bool discardDepthStencil = false;
+    /// Drop the multisampled target after resolving it.
+    bool discardMultisample = false;
 };
 
 /// @brief A texture copy, scaled when the two areas differ in size.
@@ -662,7 +668,7 @@ struct DeviceLimits {
     uint32_t textureSlots = 0;
     /// Storage texture slots this device has. 0 without compute shaders.
     uint32_t storageTextureSlots = 0;
-    /// Compute shaders can trace rays. Vulkan only for now :).
+    /// Compute shaders can trace rays. Vulkan and Metal only.
     bool rayQuery = false;
 };
 
@@ -727,7 +733,7 @@ public:
     /// @}
     /// @brief Whether textures of this format can be created.
     virtual bool supportsFormat(TextureFormat format) const = 0;
-    /// @brief Whether compute pipelines work. Only Vulkan and D3D12 have them so far.
+    /// @brief Whether compute pipelines work. Only Vulkan, D3D12 and Metal have them.
     virtual bool supportsCompute() const { return false; }
     /// @brief Whether storage textures of this format can be created.
     virtual bool supportsStorage(TextureFormat) const { return false; }
@@ -743,7 +749,7 @@ public:
     /// they opened.
     ///
     /// Empty without DeviceDesc::gpuTimings or where the adapter cannot measure. The values are a
-    /// few frames old. Metal only reports the whole frame.
+    /// few frames old.
     virtual std::vector<GpuTiming> timings() = 0;
     /// @brief Current memory use. Walks every resource, so do not call it for each draw.
     virtual MemoryStats memoryStats() = 0;

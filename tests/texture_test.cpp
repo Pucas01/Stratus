@@ -737,12 +737,17 @@ void testTimingsAndMemory(stratus::Backend backend, const char* name, Context& o
         device->waitIdle();
     }
     const auto times = device->timings();
-    if (backend != stratus::Backend::Metal) {
-        outer.expect(times.size() == 3 && times[0].name == "frame" && times[1].name == "outer" &&
-                         times[2].name == "inner" && times[2].depth == 2 &&
-                         times[0].milliseconds >= times[1].milliseconds,
-                     "GPU timings are missing or wrong");
-    }
+    const bool groupTimings = times.size() == 3 && times[0].name == "frame" &&
+                              times[1].name == "outer" && times[2].name == "inner" &&
+                              times[2].depth == 2 &&
+                              times[0].milliseconds >= times[1].milliseconds;
+    const bool frameOnly = backend == stratus::Backend::Metal && times.size() == 1 &&
+                           times[0].name == "frame" && times[0].depth == 0 &&
+                           times[0].milliseconds >= 0.0;
+    const bool passesSkipped = backend == stratus::Backend::Metal && times.size() == 2 &&
+                               times[0].name == "frame" && times[1].name == "outer" &&
+                               times[0].milliseconds >= times[1].milliseconds;
+    outer.expect(groupTimings || frameOnly || passesSkipped, "GPU timings are missing or wrong");
     for (const auto& time : times)
         stratus::logging::info("test", "%s: %*s%s %.4f ms", name, static_cast<int>(time.depth * 2),
                                "", time.name.c_str(), time.milliseconds);

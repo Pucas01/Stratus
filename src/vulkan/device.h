@@ -2,6 +2,7 @@
 
 #include "debug_groups.h"
 #include "gpu_timer.h"
+#include "handle_table.h"
 #include "platform/iplatform.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
@@ -18,7 +19,6 @@
 #include <mutex>
 #include <shared_mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace stratus::vulkan {
@@ -312,7 +312,7 @@ private:
     uint32_t m_frameIndex = 0;
     uint64_t m_frameSerial = 0;
     std::array<uint64_t, kFramesInFlight> m_slotSerials{};
-    std::unordered_map<uint32_t, Readback> m_readbacks;
+    HandleTable<Readback> m_readbacks;
     std::array<std::vector<std::function<void()>>, kFramesInFlight> m_retired;
     std::vector<std::function<void()>> m_retiredOutsideFrame;
     std::array<TransientPool, kFramesInFlight> m_transient;
@@ -366,14 +366,13 @@ private:
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
     BufferHandle m_defaultUniform;
-    std::unordered_map<uint32_t, Scene> m_scenes;
+    HandleTable<Scene> m_scenes;
     uint32_t m_boundScene = 0;
-    std::unordered_map<uint32_t, Texture> m_textures;
-    std::unordered_map<uint32_t, VkSampler> m_samplers;
-    std::unordered_map<uint32_t, Buffer> m_buffers;
-    std::unordered_map<uint32_t, Shader> m_shaders;
-    std::unordered_map<uint32_t, Pipeline> m_pipelines;
-    uint32_t m_nextId = 1;
+    HandleTable<Texture> m_textures;
+    HandleTable<VkSampler> m_samplers;
+    HandleTable<Buffer> m_buffers;
+    HandleTable<Shader> m_shaders;
+    HandleTable<Pipeline> m_pipelines;
 };
 
 } // namespace stratus::vulkan

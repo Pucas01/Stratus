@@ -30,6 +30,8 @@ public:
         return index * 2;
     }
 
+    void skip() { m_open.push_back(kMaxTimedSpans); }
+
     std::optional<uint32_t> close() {
         if (m_open.empty()) return std::nullopt;
         const uint32_t index = m_open.back();

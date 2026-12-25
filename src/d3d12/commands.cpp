@@ -99,17 +99,16 @@ void D3D12Device::beginRenderPass(const RenderPassDesc& desc) {
     m_depthTarget = 0;
     m_resolveTarget = 0;
 
-    const auto found = m_textures.find(desc.target.id);
+    const Texture* found = m_textures.find(desc.target.id);
     if (!desc.extraTargets.empty()) {
-        bool valid = desc.extraTargets.size() < kMaxColorTargets && found != m_textures.end() &&
-                     found->second.renderTarget && !found->second.depth;
+        bool valid = desc.extraTargets.size() < kMaxColorTargets && found && found->renderTarget &&
+                     !found->depth;
         for (size_t i = 0; valid && i < desc.extraTargets.size(); ++i) {
-            const auto extra = m_textures.find(desc.extraTargets[i].id);
-            valid = extra != m_textures.end() && extra->second.renderTarget &&
-                    !extra->second.depth &&
-                    extra->second.shape.width == found->second.shape.width &&
-                    extra->second.shape.height == found->second.shape.height &&
-                    extra->second.shape.samples == found->second.shape.samples &&
+            const Texture* extra = m_textures.find(desc.extraTargets[i].id);
+            valid = extra && extra->renderTarget && !extra->depth &&
+                    extra->shape.width == found->shape.width &&
+                    extra->shape.height == found->shape.height &&
+                    extra->shape.samples == found->shape.samples &&
                     desc.extraTargets[i].id != desc.target.id;
             for (size_t j = 0; valid && j < i; ++j)
                 valid = desc.extraTargets[j].id != desc.extraTargets[i].id;
@@ -119,17 +118,17 @@ void D3D12Device::beginRenderPass(const RenderPassDesc& desc) {
             return;
         }
     }
-    if (found != m_textures.end() && found->second.renderTarget && !found->second.depth) {
+    if (found && found->renderTarget && !found->depth) {
         m_target = desc.target.id;
-        views[0] = found->second.rtv;
-        colors[0] = found->second.resource.Get();
-        width = found->second.shape.width;
-        height = found->second.shape.height;
+        views[0] = found->rtv;
+        colors[0] = found->resource.Get();
+        width = found->shape.width;
+        height = found->shape.height;
         layout.window = false;
-        layout.colors[0] = found->second.shape.format;
-        layout.samples = found->second.shape.samples;
+        layout.colors[0] = found->shape.format;
+        layout.samples = found->shape.samples;
         for (const TextureHandle handle : desc.extraTargets) {
-            const Texture& extra = m_textures.at(handle.id);
+            const Texture& extra = *m_textures.find(handle.id);
             m_extraTargets[layout.colorCount - 1] = handle.id;
             views[layout.colorCount] = extra.rtv;
             colors[layout.colorCount] = extra.resource.Get();
@@ -147,25 +146,24 @@ void D3D12Device::beginRenderPass(const RenderPassDesc& desc) {
     }
 
     if (desc.resolveTarget) {
-        const auto source = m_textures.find(m_target);
-        const auto resolve = m_textures.find(desc.resolveTarget.id);
-        if (source == m_textures.end() || resolve == m_textures.end() ||
-            !resolve->second.renderTarget)
+        const Texture* source = m_textures.find(m_target);
+        const Texture* resolve = m_textures.find(desc.resolveTarget.id);
+        if (!source || !resolve || !resolve->renderTarget)
             logging::error("d3d12", "samples are resolved from one render target into another");
-        else if (canResolve(source->second.shape, resolve->second.shape, "d3d12"))
+        else if (canResolve(source->shape, resolve->shape, "d3d12"))
             m_resolveTarget = desc.resolveTarget.id;
     }
 
     const Texture* depth = nullptr;
     if (desc.depthStencil) {
-        const auto entry = m_textures.find(desc.depthStencil.id);
-        if (entry == m_textures.end() || !entry->second.depth || !entry->second.renderTarget ||
-            entry->second.shape.width != width || entry->second.shape.height != height) {
+        const Texture* entry = m_textures.find(desc.depthStencil.id);
+        if (!entry || !entry->depth || !entry->renderTarget || entry->shape.width != width ||
+            entry->shape.height != height) {
             logging::error("d3d12", "depth texture is missing or does not match the target size");
-        } else if (entry->second.shape.samples != layout.samples) {
+        } else if (entry->shape.samples != layout.samples) {
             logging::error("d3d12", "depth texture has other samples than the target");
         } else {
-            depth = &entry->second;
+            depth = entry;
             m_depthTarget = desc.depthStencil.id;
             layout.hasDepth = true;
             layout.depth = depth->shape.format;
@@ -219,23 +217,22 @@ void D3D12Device::endRenderPass() {
         emitPopGroup();
     ID3D12Resource* resolved = nullptr;
     if (m_resolveTarget) {
-        const auto found = m_textures.find(m_resolveTarget);
-        if (found != m_textures.end()) resolved = found->second.resource.Get();
+        if (const Texture* found = m_textures.find(m_resolveTarget))
+            resolved = found->resource.Get();
     }
 
     const auto release = [&](uint32_t id, D3D12_RESOURCE_STATES from) {
-        const auto found = m_textures.find(id);
-        if (found != m_textures.end())
-            transition(m_list.Get(), found->second.resource.Get(), from, kSampled);
+        if (const Texture* found = m_textures.find(id))
+            transition(m_list.Get(), found->resource.Get(), from, kSampled);
     };
 
-    const auto first = m_textures.find(m_target);
-    if (resolved && first != m_textures.end()) {
-        ID3D12Resource* source = first->second.resource.Get();
+    const Texture* first = m_textures.find(m_target);
+    if (resolved && first) {
+        ID3D12Resource* source = first->resource.Get();
         transition(m_list.Get(), source, D3D12_RESOURCE_STATE_RENDER_TARGET,
                    D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
         transition(m_list.Get(), resolved, kSampled, D3D12_RESOURCE_STATE_RESOLVE_DEST);
-        m_list->ResolveSubresource(resolved, 0, source, 0, viewFormat(first->second.shape.format));
+        m_list->ResolveSubresource(resolved, 0, source, 0, viewFormat(first->shape.format));
         transition(m_list.Get(), resolved, D3D12_RESOURCE_STATE_RESOLVE_DEST, kSampled);
         release(m_target, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
     } else {
@@ -280,14 +277,14 @@ void D3D12Device::setStencilReference(uint8_t reference) {
 
 void D3D12Device::setPipeline(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_pipelines.find(pipeline.id);
-    if (found == m_pipelines.end()) return;
-    if (found->second.compute) {
+    const Pipeline* found = m_pipelines.find(pipeline.id);
+    if (!found) return;
+    if (found->compute) {
         m_computePipeline = pipeline.id;
         return;
     }
     if (!m_inPass) return;
-    const Pipeline& state = found->second;
+    const Pipeline& state = *found;
     m_pipeline = pipeline.id;
     m_pipelineMatchesPass = state.layout == m_passLayout;
     if (!m_pipelineMatchesPass) {
@@ -324,9 +321,8 @@ void D3D12Device::setSampler(uint32_t slot, SamplerHandle sampler) {
 void D3D12Device::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const std::lock_guard lock(m_mutex);
     if (slot >= kMaxBufferSlots) return;
-    const auto found = m_buffers.find(buffer.id);
-    if (offset % kStorageOffsetAlignment != 0 ||
-        (found != m_buffers.end() && offset >= found->second.size)) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (offset % kStorageOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("d3d12", "storage buffer offset is out of range or not aligned");
         return;
     }
@@ -339,9 +335,8 @@ void D3D12Device::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset)
 void D3D12Device::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const std::lock_guard lock(m_mutex);
     if (slot >= kMaxUniformSlots) return;
-    const auto found = m_buffers.find(buffer.id);
-    if (offset % kUniformOffsetAlignment != 0 ||
-        (found != m_buffers.end() && offset >= found->second.size)) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (offset % kUniformOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("d3d12", "uniform buffer offset is out of range or not aligned");
         return;
     }
@@ -357,8 +352,8 @@ void D3D12Device::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t o
         logging::error("d3d12", "vertex buffer slot is out of range");
         return;
     }
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.usage != BufferUsage::Vertex) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->usage != BufferUsage::Vertex) {
         logging::error("d3d12", "that buffer is not a vertex buffer");
         m_vertexSlots &= ~(1u << slot);
         return;
@@ -370,8 +365,8 @@ void D3D12Device::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t o
 
 void D3D12Device::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.usage != BufferUsage::Index) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->usage != BufferUsage::Index) {
         logging::error("d3d12", "that buffer is not an index buffer");
         m_indexBuffer = 0;
         return;
@@ -411,10 +406,10 @@ void D3D12Device::require(Buffer& buffer, D3D12_RESOURCE_STATES state) {
 
 Buffer& D3D12Device::boundBuffer(uint32_t id, BufferUsage usage, BufferHandle fallback,
                                  uint32_t& offset) {
-    const auto found = m_buffers.find(id);
-    if (found != m_buffers.end() && found->second.usage == usage) return found->second;
+    Buffer* found = m_buffers.find(id);
+    if (found && found->usage == usage) return *found;
     offset = 0;
-    return m_buffers.at(fallback.id);
+    return *m_buffers.find(fallback.id);
 }
 
 bool D3D12Device::isStorageBound(uint32_t texture) const {
@@ -424,11 +419,10 @@ bool D3D12Device::isStorageBound(uint32_t texture) const {
 void D3D12Device::copyTextures(const DescriptorTable& table) {
     Frame& frame = m_frames[m_frameIndex];
     for (uint32_t slot = 0; slot < m_limits.textureSlots; ++slot) {
-        auto found = m_textures.find(m_boundTextures[slot]);
-        if (found == m_textures.end() || isTarget(m_boundTextures[slot]) ||
-            found->second.shape.samples != 1)
+        const Texture* found = m_textures.find(m_boundTextures[slot]);
+        if (!found || isTarget(m_boundTextures[slot]) || found->shape.samples != 1)
             found = m_textures.find(m_defaultTexture.id);
-        m_device->CopyDescriptorsSimple(1, frame.views.offset(table.cpu, slot), found->second.srv,
+        m_device->CopyDescriptorsSimple(1, frame.views.offset(table.cpu, slot), found->srv,
                                         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 }
@@ -437,8 +431,8 @@ bool D3D12Device::samplerTable(D3D12_GPU_DESCRIPTOR_HANDLE& samplers) {
     Frame& frame = m_frames[m_frameIndex];
     std::array<uint32_t, kMaxSamplerSlots> key{};
     for (uint32_t slot = 0; slot < kMaxSamplerSlots; ++slot)
-        key[slot] = m_samplers.contains(m_boundSamplers[slot]) ? m_boundSamplers[slot]
-                                                               : m_defaultSampler.id;
+        key[slot] = m_samplers.find(m_boundSamplers[slot]) ? m_boundSamplers[slot]
+                                                           : m_defaultSampler.id;
     const auto cached = frame.samplerTables.find(key);
     if (cached != frame.samplerTables.end()) {
         samplers = cached->second;
@@ -451,7 +445,7 @@ bool D3D12Device::samplerTable(D3D12_GPU_DESCRIPTOR_HANDLE& samplers) {
         }
         for (uint32_t slot = 0; slot < kMaxSamplerSlots; ++slot)
             m_device->CopyDescriptorsSimple(1, frame.samplers.offset(table.cpu, slot),
-                                            m_samplers.at(key[slot]),
+                                            *m_samplers.find(key[slot]),
                                             D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
         frame.samplerTables.emplace(key, table.gpu);
         samplers = table.gpu;
@@ -487,13 +481,13 @@ bool D3D12Device::flushBindings() {
         m_list->SetGraphicsRootConstantBufferView(kUniformRoot + slot, buffer.address + offset);
     }
 
-    const Pipeline& pipeline = m_pipelines.at(m_pipeline);
+    const Pipeline& pipeline = *m_pipelines.find(m_pipeline);
     for (uint32_t slot = 0; slot < kMaxVertexBuffers; ++slot) {
-        const auto found = m_buffers.find(m_vertexBuffers[slot].first);
-        if (!(pipeline.vertexSlots & (1u << slot)) || found == m_buffers.end()) continue;
+        const Buffer* found = m_buffers.find(m_vertexBuffers[slot].first);
+        if (!(pipeline.vertexSlots & (1u << slot)) || !found) continue;
         const uint32_t offset = m_vertexBuffers[slot].second;
-        const size_t size = found->second.size > offset ? found->second.size - offset : 0;
-        const D3D12_VERTEX_BUFFER_VIEW view{found->second.address + offset, static_cast<UINT>(size),
+        const size_t size = found->size > offset ? found->size - offset : 0;
+        const D3D12_VERTEX_BUFFER_VIEW view{found->address + offset, static_cast<UINT>(size),
                                             pipeline.strides[slot]};
         m_list->IASetVertexBuffers(slot, 1, &view);
     }
@@ -505,9 +499,9 @@ bool D3D12Device::flushBindings() {
 
 bool D3D12Device::prepareDraw() {
     if (!m_inPass || !m_pipelineMatchesPass || m_emptyScissor) return false;
-    const auto pipeline = m_pipelines.find(m_pipeline);
-    if (pipeline == m_pipelines.end()) return false;
-    if ((pipeline->second.vertexSlots & m_vertexSlots) != pipeline->second.vertexSlots) {
+    const Pipeline* pipeline = m_pipelines.find(m_pipeline);
+    if (!pipeline) return false;
+    if ((pipeline->vertexSlots & m_vertexSlots) != pipeline->vertexSlots) {
         logging::error("d3d12", "draw is missing a vertex buffer");
         return false;
     }
@@ -526,16 +520,15 @@ void D3D12Device::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t fi
 void D3D12Device::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                               int32_t vertexOffset, uint32_t firstInstance) {
     const std::lock_guard lock(m_mutex);
-    const auto indices = m_buffers.find(m_indexBuffer);
-    if (indices == m_buffers.end()) {
+    const Buffer* indices = m_buffers.find(m_indexBuffer);
+    if (!indices) {
         logging::error("d3d12", "indexed draw without an index buffer");
         return;
     }
     if (indexCount == 0 || instanceCount == 0 || !prepareDraw()) return;
-    const size_t size =
-        indices->second.size > m_indexOffset ? indices->second.size - m_indexOffset : 0;
+    const size_t size = indices->size > m_indexOffset ? indices->size - m_indexOffset : 0;
     const D3D12_INDEX_BUFFER_VIEW view{
-        indices->second.address + m_indexOffset, static_cast<UINT>(size),
+        indices->address + m_indexOffset, static_cast<UINT>(size),
         m_indexType == IndexType::Uint16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT};
     m_list->IASetIndexBuffer(&view);
     const std::array<uint32_t, 2> base{static_cast<uint32_t>(vertexOffset), firstInstance};
@@ -547,8 +540,8 @@ void D3D12Device::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint3
 void D3D12Device::setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) {
     const std::lock_guard lock(m_mutex);
     if (slot >= m_limits.storageTextureSlots) return;
-    const auto found = m_textures.find(texture.id);
-    if (texture && (found == m_textures.end() || mipLevel >= found->second.uavs.size())) {
+    const Texture* found = m_textures.find(texture.id);
+    if (texture && (!found || mipLevel >= found->uavs.size())) {
         logging::error("d3d12", "that texture has no storage level like this");
         texture = {};
     }
@@ -558,14 +551,14 @@ void D3D12Device::setStorageTexture(uint32_t slot, TextureHandle texture, uint32
 
 bool D3D12Device::clearTexture(TextureHandle texture, Color value) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end() || found->second.uavs.empty()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found || found->uavs.empty()) {
         logging::error("d3d12", "a storage texture is cleared inside a frame, outside a pass");
         return false;
     }
 
     Frame& frame = m_frames[m_frameIndex];
-    const Texture& target = found->second;
+    const Texture& target = *found;
     DescriptorTable table;
     if (!frame.views.allocate(static_cast<UINT>(target.uavs.size()), table)) return false;
     ID3D12DescriptorHeap* heaps[] = {frame.views.heap(), frame.samplers.heap()};
@@ -596,8 +589,8 @@ bool D3D12Device::clearTexture(TextureHandle texture, Color value) {
 
 void D3D12Device::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
     const std::lock_guard lock(m_mutex);
-    const auto pipeline = m_pipelines.find(m_computePipeline);
-    if (!m_recording || m_inPass || pipeline == m_pipelines.end()) {
+    const Pipeline* pipeline = m_pipelines.find(m_computePipeline);
+    if (!m_recording || m_inPass || !pipeline) {
         logging::error("d3d12", "dispatch needs a compute pipeline, outside a render pass");
         return;
     }
@@ -610,19 +603,19 @@ void D3D12Device::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
     for (uint32_t slot = 0; slot < textureSlots; ++slot)
         if (isStorageBound(m_boundTextures[slot]))
             m_device->CopyDescriptorsSimple(1, frame.views.offset(textures.cpu, slot),
-                                            m_textures.at(m_defaultTexture.id).srv,
+                                            m_textures.find(m_defaultTexture.id)->srv,
                                             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     std::vector<ID3D12Resource*> written;
     for (uint32_t slot = 0; slot < m_limits.storageTextureSlots; ++slot) {
-        const auto found = m_textures.find(m_boundStorage[slot]);
-        const bool bound = found != m_textures.end();
+        const Texture* found = m_textures.find(m_boundStorage[slot]);
+        const bool bound = found != nullptr;
         m_device->CopyDescriptorsSimple(1, frame.views.offset(textures.cpu, textureSlots + slot),
-                                        bound ? found->second.uavs[m_boundStorageLevels[slot]]
+                                        bound ? found->uavs[m_boundStorageLevels[slot]]
                                               : m_nullStorage,
                                         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        if (bound && std::ranges::find(written, found->second.resource.Get()) == written.end())
-            written.push_back(found->second.resource.Get());
+        if (bound && std::ranges::find(written, found->resource.Get()) == written.end())
+            written.push_back(found->resource.Get());
     }
     D3D12_GPU_DESCRIPTOR_HANDLE samplers{};
     if (!samplerTable(samplers)) return;
@@ -633,7 +626,7 @@ void D3D12Device::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
     ID3D12DescriptorHeap* heaps[] = {frame.views.heap(), frame.samplers.heap()};
     m_list->SetDescriptorHeaps(2, heaps);
     m_list->SetComputeRootSignature(m_computeSignature.Get());
-    m_list->SetPipelineState(pipeline->second.state.Get());
+    m_list->SetPipelineState(pipeline->state.Get());
     m_list->SetComputeRootDescriptorTable(kTextureTableRoot, textures.gpu);
     m_list->SetComputeRootDescriptorTable(kSamplerTableRoot, samplers);
     m_list->SetComputeRootDescriptorTable(kImageRoot, images);

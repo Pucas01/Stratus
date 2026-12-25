@@ -27,6 +27,41 @@ fragment float4 blitFragment(Varyings input [[stage_in]], texture2d<float> sourc
                              sampler state [[sampler(0)]]) {
     return source.sample(state, input.uv, level(0));
 }
+
+kernel void copyBytes(device const uchar* source [[buffer(0)]],
+                      device uchar* target [[buffer(1)]],
+                      constant uint2& range [[buffer(2)]],
+                      uint id [[thread_position_in_grid]]) {
+    if (id < range.y) target[range.x + id] = source[id];
+}
+
+kernel void clearFloat2D(texture2d<float, access::write> dst [[texture(0)]],
+                         constant float4& color [[buffer(0)]],
+                         uint2 id [[thread_position_in_grid]]) {
+    if (id.x < dst.get_width() && id.y < dst.get_height())
+        dst.write(color, id);
+}
+
+kernel void clearFloat2DArray(texture2d_array<float, access::write> dst [[texture(0)]],
+                              constant float4& color [[buffer(0)]],
+                              uint3 id [[thread_position_in_grid]]) {
+    if (id.x < dst.get_width() && id.y < dst.get_height() && id.z < dst.get_array_size())
+        dst.write(color, id.xy, id.z);
+}
+
+kernel void clearUint2D(texture2d<uint, access::write> dst [[texture(0)]],
+                        constant uint4& color [[buffer(0)]],
+                        uint2 id [[thread_position_in_grid]]) {
+    if (id.x < dst.get_width() && id.y < dst.get_height())
+        dst.write(color, id);
+}
+
+kernel void clearUint2DArray(texture2d_array<uint, access::write> dst [[texture(0)]],
+                             constant uint4& color [[buffer(0)]],
+                             uint3 id [[thread_position_in_grid]]) {
+    if (id.x < dst.get_width() && id.y < dst.get_height() && id.z < dst.get_array_size())
+        dst.write(color, id.xy, id.z);
+}
 )";
 
 MTL::TextureSwizzle componentSwizzle(Swizzle swizzle, MTL::TextureSwizzle identity) {
@@ -95,23 +130,39 @@ bool MetalDevice::supportsFormat(TextureFormat format) const {
     return true;
 }
 
+bool MetalDevice::supportsStorage(TextureFormat format) const {
+    return isStorageFormat(format);
+}
+
 bool MetalDevice::createBlitLibrary() {
     NS::Error* error = nullptr;
     const auto options = own(MTL::CompileOptions::alloc()->init());
-    m_blitLibrary = own(m_device->newLibrary(
-        NS::String::string(kBlitSource, NS::UTF8StringEncoding), options.get(), &error));
-    return check(m_blitLibrary.get(), error, "blit shader");
+    m_blitLibrary = own(m_device->newLibrary(metalString(kBlitSource), options.get(), &error));
+    if (!check(m_blitLibrary.get(), error, "blit shader")) return false;
+
+    const auto makeKernel = [&](const char* name) -> NS::SharedPtr<MTL::ComputePipelineState> {
+        const auto function = own(m_blitLibrary->newFunction(metalString(name)));
+        if (!check(function.get(), nullptr, name)) return {};
+        NS::Error* pipelineError = nullptr;
+        auto pipeline = own(m_device->newComputePipelineState(function.get(), &pipelineError));
+        if (!check(pipeline.get(), pipelineError, name)) return {};
+        return pipeline;
+    };
+    m_copyBytes = makeKernel("copyBytes");
+    m_clearFloat2D = makeKernel("clearFloat2D");
+    m_clearFloat2DArray = makeKernel("clearFloat2DArray");
+    m_clearUint2D = makeKernel("clearUint2D");
+    m_clearUint2DArray = makeKernel("clearUint2DArray");
+    return m_copyBytes && m_clearFloat2D && m_clearFloat2DArray && m_clearUint2D &&
+           m_clearUint2DArray;
 }
 
 MTL::RenderPipelineState* MetalDevice::blitPipeline(MTL::PixelFormat format) {
-    const auto key = static_cast<uint32_t>(format);
-    const auto found = m_blitPipelines.find(key);
-    if (found != m_blitPipelines.end()) return found->second.get();
+    for (const auto& [cachedFormat, cachedState] : m_blitPipelines)
+        if (cachedFormat == format) return cachedState.get();
 
-    const auto vertex =
-        own(m_blitLibrary->newFunction(NS::String::string("blitVertex", NS::UTF8StringEncoding)));
-    const auto fragment =
-        own(m_blitLibrary->newFunction(NS::String::string("blitFragment", NS::UTF8StringEncoding)));
+    const auto vertex = own(m_blitLibrary->newFunction(metalString("blitVertex")));
+    const auto fragment = own(m_blitLibrary->newFunction(metalString("blitFragment")));
     const auto info = own(MTL::RenderPipelineDescriptor::alloc()->init());
     info->setVertexFunction(vertex.get());
     info->setFragmentFunction(fragment.get());
@@ -120,7 +171,8 @@ MTL::RenderPipelineState* MetalDevice::blitPipeline(MTL::PixelFormat format) {
     NS::Error* error = nullptr;
     auto state = own(m_device->newRenderPipelineState(info.get(), &error));
     if (!check(state.get(), error, "blit pipeline")) return nullptr;
-    return m_blitPipelines.emplace(key, std::move(state)).first->second.get();
+    m_blitPipelines.emplace_back(format, std::move(state));
+    return m_blitPipelines.back().second.get();
 }
 
 bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record,
@@ -151,6 +203,11 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
         return {};
     }
     if (!validSamples(shape.samples, sampleCounts(), "metal")) return {};
+    if (desc.storage &&
+        (desc.type == TextureType::Cube || shape.samples > 1 || !supportsStorage(shape.format))) {
+        logging::error("metal", "this texture cannot be used as a storage texture");
+        return {};
+    }
     if (desc.generateMipmaps && !isFilterable(shape.format)) {
         logging::error("metal", "mipmaps cannot be generated for this format");
         return {};
@@ -159,19 +216,23 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     const bool array = desc.type == TextureType::Texture2DArray;
     const auto info = own(MTL::TextureDescriptor::alloc()->init());
     const bool cube = desc.type == TextureType::Cube;
-    info->setTextureType(shape.samples > 1 ? MTL::TextureType2DMultisample
-                         : cube            ? MTL::TextureTypeCube
-                         : array           ? MTL::TextureType2DArray
-                                           : MTL::TextureType2D);
+    const MTL::TextureType mtlType = shape.samples > 1 ? MTL::TextureType2DMultisample
+                                     : cube            ? MTL::TextureTypeCube
+                                     : array           ? MTL::TextureType2DArray
+                                                       : MTL::TextureType2D;
+    info->setTextureType(mtlType);
     info->setSampleCount(shape.samples);
     info->setPixelFormat(pixelFormat(shape.format));
     info->setWidth(shape.width);
     info->setHeight(shape.height);
     info->setArrayLength(cube ? 1 : shape.layers);
     info->setMipmapLevelCount(shape.levels);
-    info->setStorageMode(MTL::StorageModePrivate);
-    MTL::TextureUsage usage = MTL::TextureUsageShaderRead;
+    const bool memoryless = desc.memoryless && desc.renderTarget && !desc.storage &&
+                            desc.data.empty() && m_device->supportsFamily(MTL::GPUFamilyApple1);
+    info->setStorageMode(memoryless ? MTL::StorageModeMemoryless : MTL::StorageModePrivate);
+    MTL::TextureUsage usage = memoryless ? MTL::TextureUsageRenderTarget : MTL::TextureUsageShaderRead;
     if (desc.renderTarget) usage |= MTL::TextureUsageRenderTarget;
+    if (desc.storage) usage |= MTL::TextureUsageShaderWrite;
     info->setUsage(usage);
     if (desc.swizzle != ComponentMapping{})
         info->setSwizzle(MTL::TextureSwizzleChannels{
@@ -185,10 +246,29 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     if (!check(texture.handle.get(), nullptr, "newTexture")) return {};
     texture.renderTarget = desc.renderTarget;
     texture.depth = isDepth(shape.format);
+    texture.storage = desc.storage;
+    texture.memoryless = memoryless;
+    texture.type = desc.type;
     texture.shape = shape;
 
-    if (!texture.depth && shape.samples > 1 && !clearSamples(texture.handle.get())) return {};
-    if (!texture.depth && shape.samples == 1) {
+    if (desc.storage) {
+        texture.mipViews.reserve(shape.levels);
+        for (uint32_t level = 0; level < shape.levels; ++level) {
+            if (level == 0 && shape.levels == 1) {
+                texture.mipViews.push_back(texture.handle);
+            } else {
+                auto view = own(texture.handle->newTextureView(
+                    pixelFormat(shape.format), mtlType, NS::Range::Make(level, 1),
+                    NS::Range::Make(0, shape.layers)));
+                if (!check(view.get(), nullptr, "newTextureView")) return {};
+                texture.mipViews.push_back(std::move(view));
+            }
+        }
+    }
+
+    if (!memoryless && !texture.depth && shape.samples > 1 && !clearSamples(texture.handle.get()))
+        return {};
+    if (!memoryless && !texture.depth && shape.samples == 1) {
         const uint32_t levels = desc.generateMipmaps ? 1 : shape.levels;
         const size_t expected = textureDataBytes(shape, levels);
         const auto staging = own(m_device->newBuffer(expected, MTL::ResourceStorageModeShared));
@@ -216,34 +296,26 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     }
 
     const std::lock_guard lock(m_mutex);
-    const uint32_t id = m_nextId++;
-    m_textures.emplace(id, std::move(texture));
-    return {id};
+    return {m_textures.insert(std::move(texture))};
 }
 
 bool MetalDevice::updateTexture(TextureHandle texture, const TextureRegion& region,
                                 std::span<const std::byte> data) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_encoder || found == m_textures.end()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_encoder || !found) {
         logging::error("metal", "textures are updated inside a frame, outside a render pass");
         return false;
     }
-    const Texture& target = found->second;
-    if (!validRegion(target.shape, region, data.size(), "metal")) return false;
+    if (!validRegion(found->shape, region, data.size(), "metal")) return false;
+    endComputePass();
 
-    const BufferSlice slice =
-        m_staging[m_frameIndex].reserve(BufferUsage::Storage, data.size(), [&](size_t capacity) {
-            return allocateBuffer(capacity, BufferUsage::Storage, true);
-        });
-    if (!slice) return false;
-    MTL::Buffer* staging = m_buffers.at(slice.buffer.id).handle.get();
-    std::memcpy(static_cast<std::byte*>(staging->contents()) + slice.offset, data.data(),
-                data.size());
+    const BufferBinding staging = stageUpload(data);
+    if (!staging.handle) return false;
 
     MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
-    copyIn(encoder, staging, slice.offset, target.handle.get(), target.shape, region);
+    copyIn(encoder, staging.handle, staging.offset, found->handle.get(), found->shape, region);
     encoder->endEncoding();
     return true;
 }
@@ -251,60 +323,103 @@ bool MetalDevice::updateTexture(TextureHandle texture, const TextureRegion& regi
 bool MetalDevice::generateMipmaps(TextureHandle texture) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_encoder || found == m_textures.end()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_encoder || !found) {
         logging::error("metal", "mipmaps are generated inside a frame, outside a pass");
         return false;
     }
-    const TextureShape& shape = found->second.shape;
+    const TextureShape& shape = found->shape;
     if (shape.levels < 2 || isCompressed(shape.format) || !mipmappable(shape.format)) {
         logging::error("metal", "mipmaps cannot be generated for this texture");
         return false;
     }
+    endComputePass();
     MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
-    encoder->generateMipmaps(found->second.handle.get());
+    encoder->generateMipmaps(found->handle.get());
     encoder->endEncoding();
+    return true;
+}
+
+bool MetalDevice::clearTexture(TextureHandle texture, Color value) {
+    const std::lock_guard lock(m_mutex);
+    const AutoreleasePool pool;
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_encoder || !found || !found->storage) {
+        logging::error("metal",
+                       "only storage textures can be cleared, inside a frame and outside a pass");
+        return false;
+    }
+    const bool isUint = found->shape.format == TextureFormat::R32Uint;
+    const bool isArray = found->type == TextureType::Texture2DArray;
+    MTL::ComputePipelineState* pipeline =
+        isUint ? (isArray ? m_clearUint2DArray.get() : m_clearUint2D.get())
+               : (isArray ? m_clearFloat2DArray.get() : m_clearFloat2D.get());
+
+    MTL::ComputeCommandEncoder* encoder = ensureComputeEncoder(pipeline);
+    if (!encoder) return false;
+
+    if (isUint) {
+        const std::array<uint32_t, 4> word{clearWord(value.r), 0, 0, 0};
+        encoder->setBytes(word.data(), sizeof(word), 0);
+    } else {
+        const std::array<float, 4> color{value.r, value.g, value.b, value.a};
+        encoder->setBytes(color.data(), sizeof(color), 0);
+    }
+
+    for (uint32_t level = 0; level < found->shape.levels; ++level) {
+        const uint32_t width = mipSize(found->shape.width, level);
+        const uint32_t height = mipSize(found->shape.height, level);
+        encoder->setTexture(found->mipViews[level].get(), 0);
+        encoder->dispatchThreadgroups(
+            MTL::Size::Make((width + 7) / 8, (height + 7) / 8, isArray ? found->shape.layers : 1),
+            MTL::Size::Make(8, 8, 1));
+    }
+    m_dirtyCompute.textures |= 1u;
     return true;
 }
 
 bool MetalDevice::blit(const BlitDesc& desc) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto source = m_textures.find(desc.source.id);
-    const auto target = m_textures.find(desc.target.id);
+    Texture* source = m_textures.find(desc.source.id);
+    const Texture* target = m_textures.find(desc.target.id);
     const bool window = !desc.target;
-    if (!m_recording || m_encoder || source == m_textures.end() ||
+    if (!m_recording || m_encoder || !source ||
         (window ? m_headless
-                : target == m_textures.end() || !target->second.renderTarget ||
-                      desc.target.id == desc.source.id)) {
+                : !target || !target->renderTarget || desc.target.id == desc.source.id)) {
         logging::error("metal",
                        "a blit copies a texture into another render target, outside a pass");
         return false;
     }
-    MTL::Texture* output = window ? m_drawable->texture() : target->second.handle.get();
+    MTL::Texture* output = window ? acquireWindowTexture() : target->handle.get();
+    if (!output) return false;
     const TextureShape windowShape{TextureFormat::RGBA8, static_cast<uint32_t>(output->width()),
                                    static_cast<uint32_t>(output->height())};
-    const Texture& input = source->second;
-    const TextureShape& outputShape = window ? windowShape : target->second.shape;
+    const TextureShape& outputShape = window ? windowShape : target->shape;
     Rect from;
     Rect to;
-    if (!resolveBlit(desc, input.shape, outputShape, "metal", from, to)) return false;
+    if (!resolveBlit(desc, source->shape, outputShape, "metal", from, to)) return false;
+    endComputePass();
 
-    if (input.depth) {
+    const bool canCopy =
+        source->depth ||
+        (source->shape.samples == 1 && !desc.flipX && !desc.flipY && from.width == to.width &&
+         from.height == to.height && source->handle->pixelFormat() == output->pixelFormat());
+    if (canCopy) {
         MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
-        encoder->copyFromTexture(input.handle.get(), 0, 0, MTL::Origin::Make(0, 0, 0),
+        encoder->copyFromTexture(source->handle.get(), 0, 0, MTL::Origin::Make(from.x, from.y, 0),
                                  MTL::Size::Make(from.width, from.height, 1), output, 0, 0,
-                                 MTL::Origin::Make(0, 0, 0));
+                                 MTL::Origin::Make(to.x, to.y, 0));
         encoder->endEncoding();
         return true;
     }
 
     MTL::RenderPipelineState* state = blitPipeline(output->pixelFormat());
     if (!state) return false;
-    MTL::Texture* pixels = resolveSamples(source->second);
+    MTL::Texture* pixels = resolveSamples(*source);
     if (!pixels) return false;
-    const auto width = static_cast<float>(input.shape.width);
-    const auto height = static_cast<float>(input.shape.height);
+    const auto width = static_cast<float>(source->shape.width);
+    const auto height = static_cast<float>(source->shape.height);
     std::array<float, 4> area{
         static_cast<float>(from.x) / width, static_cast<float>(from.y) / height,
         static_cast<float>(from.width) / width, static_cast<float>(from.height) / height};
@@ -317,18 +432,15 @@ bool MetalDevice::blit(const BlitDesc& desc) {
         area[3] = -area[3];
     }
 
-    const auto samplerInfo = own(MTL::SamplerDescriptor::alloc()->init());
-    const bool linear = desc.filter == Filter::Linear && isFilterable(input.shape.format);
-    const MTL::SamplerMinMagFilter filtering =
-        linear ? MTL::SamplerMinMagFilterLinear : MTL::SamplerMinMagFilterNearest;
-    samplerInfo->setMinFilter(filtering);
-    samplerInfo->setMagFilter(filtering);
-    const auto sampler = own(m_device->newSamplerState(samplerInfo.get()));
+    const bool linear = desc.filter == Filter::Linear && isFilterable(source->shape.format);
+    MTL::SamplerState* sampler = linear ? m_blitSamplerLinear.get() : m_blitSamplerNearest.get();
+    const bool fullTarget =
+        to.x == 0 && to.y == 0 && to.width == outputShape.width && to.height == outputShape.height;
 
     MTL::RenderPassDescriptor* pass = MTL::RenderPassDescriptor::renderPassDescriptor();
     MTL::RenderPassColorAttachmentDescriptor* color = pass->colorAttachments()->object(0);
     color->setTexture(output);
-    color->setLoadAction(MTL::LoadActionLoad);
+    color->setLoadAction(fullTarget ? MTL::LoadActionDontCare : MTL::LoadActionLoad);
     color->setStoreAction(MTL::StoreActionStore);
 
     MTL::RenderCommandEncoder* encoder = m_commands->renderCommandEncoder(pass);
@@ -338,7 +450,7 @@ bool MetalDevice::blit(const BlitDesc& desc) {
                                        static_cast<double>(to.height), 0.0, 1.0});
     encoder->setVertexBytes(area.data(), sizeof(area), 0);
     encoder->setFragmentTexture(pixels, 0);
-    encoder->setFragmentSamplerState(sampler.get(), 0);
+    encoder->setFragmentSamplerState(sampler, 0);
     encoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger{0}, NS::UInteger{3});
     encoder->endEncoding();
     return true;
@@ -362,14 +474,14 @@ void MetalDevice::recordReadback(MTL::BlitCommandEncoder* encoder, const Texture
 bool MetalDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_textures.find(texture.id);
-    if (m_recording || found == m_textures.end() || !found->second.renderTarget) {
+    const Texture* found = m_textures.find(texture.id);
+    if (m_recording || !found || !found->renderTarget) {
         logging::error("metal", "only render targets can be read, outside a frame");
         return false;
     }
     std::vector<Rect> areas;
     size_t expected = 0;
-    if (!resolveReadback(found->second.shape, {}, "metal", areas, expected)) return false;
+    if (!resolveReadback(found->shape, {}, "metal", areas, expected)) return false;
     if (pixels.size() != expected) {
         logging::error("metal", "readback buffer size does not match the texture");
         return false;
@@ -378,7 +490,7 @@ bool MetalDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels
     const auto buffer = own(m_device->newBuffer(expected, MTL::ResourceStorageModeShared));
     if (!check(buffer.get(), nullptr, "newBuffer")) return false;
     const auto record = [&](MTL::BlitCommandEncoder* encoder) {
-        recordReadback(encoder, found->second, buffer.get(), areas);
+        recordReadback(encoder, *found, buffer.get(), areas);
     };
     if (!submitOnce(record, true)) return false;
     std::memcpy(pixels.data(), buffer->contents(), expected);
@@ -388,44 +500,43 @@ bool MetalDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels
 ReadbackHandle MetalDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_encoder || found == m_textures.end() || !found->second.renderTarget) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_encoder || !found || !found->renderTarget) {
         logging::error("metal",
                        "a readback takes a render target, inside a frame and outside a pass");
         return {};
     }
     std::vector<Rect> resolved;
     size_t size = 0;
-    if (!resolveReadback(found->second.shape, areas, "metal", resolved, size)) return {};
+    if (!resolveReadback(found->shape, areas, "metal", resolved, size)) return {};
+    endComputePass();
 
     Readback readback;
     readback.buffer = own(m_device->newBuffer(size, MTL::ResourceStorageModeShared));
     if (!check(readback.buffer.get(), nullptr, "newBuffer")) return {};
     readback.commands = m_commands;
     MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
-    recordReadback(encoder, found->second, readback.buffer.get(), resolved);
+    recordReadback(encoder, *found, readback.buffer.get(), resolved);
     encoder->endEncoding();
 
-    const uint32_t id = m_nextId++;
-    m_readbacks.emplace(id, std::move(readback));
-    return {id};
+    return {m_readbacks.insert(std::move(readback))};
 }
 
 ReadbackStatus MetalDevice::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    const auto found = m_readbacks.find(readback.id);
-    if (found == m_readbacks.end() || pixels.size() != found->second.buffer->length()) {
+    const Readback* found = m_readbacks.find(readback.id);
+    if (!found || pixels.size() != found->buffer->length()) {
         logging::error("metal", "unknown readback, or its buffer has the wrong size");
         return ReadbackStatus::Failed;
     }
-    const MTL::CommandBufferStatus status = found->second.commands->status();
+    const MTL::CommandBufferStatus status = found->commands->status();
     if (isLost()) return ReadbackStatus::Failed;
     if (status != MTL::CommandBufferStatusCompleted && status != MTL::CommandBufferStatusError)
         return ReadbackStatus::Pending;
     const bool ok = status == MTL::CommandBufferStatusCompleted;
-    if (ok) std::memcpy(pixels.data(), found->second.buffer->contents(), pixels.size());
-    m_readbacks.erase(found);
+    if (ok) std::memcpy(pixels.data(), found->buffer->contents(), pixels.size());
+    m_readbacks.erase(readback.id);
     return ok ? ReadbackStatus::Ready : ReadbackStatus::Failed;
 }
 

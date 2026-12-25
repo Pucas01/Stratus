@@ -160,9 +160,7 @@ BufferHandle D3D12Device::allocateBuffer(size_t size, BufferUsage usage, bool tr
     buffer.size = size;
     buffer.transient = transient;
 
-    const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, std::move(buffer));
-    return {id};
+    return {m_buffers.insert(std::move(buffer))};
 }
 
 BufferHandle D3D12Device::makeBuffer(const BufferDesc& desc) {
@@ -173,20 +171,20 @@ BufferHandle D3D12Device::makeBuffer(const BufferDesc& desc) {
     }
     const BufferHandle handle = allocateBuffer(desc.data.size(), desc.usage, false);
     if (!handle) return {};
-    std::memcpy(m_buffers.at(handle.id).mapped, desc.data.data(), desc.data.size());
+    std::memcpy(m_buffers.find(handle.id)->mapped, desc.data.data(), desc.data.size());
     return handle;
 }
 
 bool D3D12Device::updateBuffer(BufferHandle buffer, uint32_t offset,
                                std::span<const std::byte> data) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient || data.empty() ||
-        offset > found->second.size || data.size() > found->second.size - offset) {
+    Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->transient || data.empty() || offset > found->size ||
+        data.size() > found->size - offset) {
         logging::error("d3d12", "buffer update is out of range");
         return false;
     }
-    std::memcpy(found->second.mapped + offset, data.data(), data.size());
+    std::memcpy(found->mapped + offset, data.data(), data.size());
     return true;
 }
 
@@ -202,7 +200,7 @@ BufferSlice D3D12Device::writeTransient(std::span<const std::byte> data, BufferU
             return allocateBuffer(capacity + padding, usage, true);
         });
     if (!slice) return {};
-    std::memcpy(m_buffers.at(slice.buffer.id).mapped + slice.offset, data.data(), data.size());
+    std::memcpy(m_buffers.find(slice.buffer.id)->mapped + slice.offset, data.data(), data.size());
     return slice;
 }
 
@@ -227,9 +225,7 @@ SamplerHandle D3D12Device::createSampler(const SamplerDesc& desc) {
     const D3D12_CPU_DESCRIPTOR_HANDLE handle = m_samplerDescriptors.allocate();
     if (!handle.ptr) return {};
     m_device->CreateSampler(&info, handle);
-    const uint32_t id = m_nextId++;
-    m_samplers.emplace(id, handle);
-    return {id};
+    return {m_samplers.insert(handle)};
 }
 
 ShaderHandle D3D12Device::createShader(const ShaderDesc& desc) {
@@ -244,21 +240,19 @@ ShaderHandle D3D12Device::createShader(const ShaderDesc& desc) {
     if (!shader.code) return {};
 
     const std::lock_guard lock(m_mutex);
-    const uint32_t id = m_nextId++;
-    m_shaders.emplace(id, std::move(shader));
-    return {id};
+    return {m_shaders.insert(std::move(shader))};
 }
 
 PipelineHandle D3D12Device::makeComputePipeline(const ComputePipelineDesc& desc) {
     ComPtr<ID3DBlob> code;
     {
         const std::lock_guard lock(m_mutex);
-        const auto found = m_shaders.find(desc.shader.id);
-        if (found == m_shaders.end() || found->second.stage != ShaderStage::Compute) {
+        const Shader* found = m_shaders.find(desc.shader.id);
+        if (!found || found->stage != ShaderStage::Compute) {
             logging::error("d3d12", "a compute pipeline needs a compute shader");
             return {};
         }
-        code = found->second.code;
+        code = found->code;
     }
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC info{};
@@ -274,9 +268,7 @@ PipelineHandle D3D12Device::makeComputePipeline(const ComputePipelineDesc& desc)
     }
 
     const std::lock_guard lock(m_mutex);
-    const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, std::move(pipeline));
-    return {id};
+    return {m_pipelines.insert(std::move(pipeline))};
 }
 
 PipelineHandle D3D12Device::makePipeline(const PipelineDesc& desc) {
@@ -287,30 +279,29 @@ PipelineHandle D3D12Device::makePipeline(const PipelineDesc& desc) {
     std::string linkedSource;
     {
         const std::lock_guard lock(m_mutex);
-        const auto first = m_shaders.find(desc.vertex.id);
-        const auto second = m_shaders.find(desc.fragment.id);
-        if (first == m_shaders.end() || second == m_shaders.end() ||
-            first->second.stage != ShaderStage::Vertex ||
-            second->second.stage != ShaderStage::Fragment) {
+        const Shader* first = m_shaders.find(desc.vertex.id);
+        const Shader* second = m_shaders.find(desc.fragment.id);
+        if (!first || !second || first->stage != ShaderStage::Vertex ||
+            second->stage != ShaderStage::Fragment) {
             logging::error("d3d12", "pipeline needs a vertex and a fragment shader");
             return {};
         }
-        vertex = first->second.code;
-        fragment = second->second.code;
-        vertexSource = first->second.source;
-        fragmentSource = second->second.source;
+        vertex = first->code;
+        fragment = second->code;
+        vertexSource = first->source;
+        fragmentSource = second->source;
         linkedSource = linkStages(vertexSource, fragmentSource);
         if (linkedSource != fragmentSource) {
-            const auto cached = second->second.linked.find(linkedSource);
-            fragment = cached == second->second.linked.end() ? nullptr : cached->second;
+            const auto cached = second->linked.find(linkedSource);
+            fragment = cached == second->linked.end() ? nullptr : cached->second;
         }
     }
     if (!fragment) {
         fragment = compile(linkedSource, ShaderStage::Fragment, m_cacheDirectory);
         if (!fragment) return {};
         const std::lock_guard lock(m_mutex);
-        const auto found = m_shaders.find(desc.fragment.id);
-        if (found != m_shaders.end()) found->second.linked.emplace(linkedSource, fragment);
+        if (Shader* found = m_shaders.find(desc.fragment.id))
+            found->linked.emplace(linkedSource, fragment);
     }
     if (m_headless && !desc.colorFormat) {
         logging::error("d3d12", "a headless pipeline needs a color format");
@@ -390,37 +381,35 @@ PipelineHandle D3D12Device::makePipeline(const PipelineDesc& desc) {
     pipeline.topology = lookup(kTopologies, desc.topology);
 
     const std::lock_guard lock(m_mutex);
-    const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, std::move(pipeline));
-    return {id};
+    return {m_pipelines.insert(std::move(pipeline))};
 }
 
 void D3D12Device::destroy(BufferHandle buffer) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient) return;
-    retire(found->second.resource.Get());
-    m_buffers.erase(found);
+    Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->transient) return;
+    retire(found->resource.Get());
+    m_buffers.erase(buffer.id);
     m_dirty = true;
 }
 
 void D3D12Device::destroy(TextureHandle texture) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_textures.find(texture.id);
-    if (found == m_textures.end()) return;
-    retire(found->second.resource.Get());
-    retire(found->second.resolved.Get());
-    releaseViews(found->second);
-    m_textures.erase(found);
+    Texture* found = m_textures.find(texture.id);
+    if (!found) return;
+    retire(found->resource.Get());
+    retire(found->resolved.Get());
+    releaseViews(*found);
+    m_textures.erase(texture.id);
     m_dirty = true;
 }
 
 void D3D12Device::destroy(SamplerHandle sampler) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_samplers.find(sampler.id);
-    if (found == m_samplers.end()) return;
-    m_samplerDescriptors.free(found->second);
-    m_samplers.erase(found);
+    const D3D12_CPU_DESCRIPTOR_HANDLE* found = m_samplers.find(sampler.id);
+    if (!found) return;
+    m_samplerDescriptors.free(*found);
+    m_samplers.erase(sampler.id);
     m_dirty = true;
 }
 
@@ -431,18 +420,18 @@ void D3D12Device::destroy(ShaderHandle shader) {
 
 void D3D12Device::destroy(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_pipelines.find(pipeline.id);
-    if (found == m_pipelines.end()) return;
-    retire(found->second.state.Get());
-    m_pipelines.erase(found);
+    Pipeline* found = m_pipelines.find(pipeline.id);
+    if (!found) return;
+    retire(found->state.Get());
+    m_pipelines.erase(pipeline.id);
 }
 
 void D3D12Device::destroy(ReadbackHandle readback) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_readbacks.find(readback.id);
-    if (found == m_readbacks.end()) return;
-    retire(found->second.buffer.Get());
-    m_readbacks.erase(found);
+    Readback* found = m_readbacks.find(readback.id);
+    if (!found) return;
+    retire(found->buffer.Get());
+    m_readbacks.erase(readback.id);
 }
 
 } // namespace stratus::d3d12

@@ -183,9 +183,7 @@ BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const 
                         transient ? GL_STREAM_DRAW : GL_STATIC_DRAW);
     }
 
-    const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, Buffer{buffer, usage, size, transient, mapped});
-    return {id};
+    return {m_buffers.insert(Buffer{buffer, usage, size, transient, mapped})};
 }
 
 BufferHandle OpenGLDevice::makeBuffer(const BufferDesc& desc) {
@@ -200,13 +198,13 @@ BufferHandle OpenGLDevice::makeBuffer(const BufferDesc& desc) {
 bool OpenGLDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
                                 std::span<const std::byte> data) {
     const Scope scope(*this);
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient || data.empty() ||
-        offset > found->second.size || data.size() > found->second.size - offset) {
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->transient || data.empty() || offset > found->size ||
+        data.size() > found->size - offset) {
         logging::error("gl", "buffer update is out of range");
         return false;
     }
-    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, found->second.name);
+    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, found->name);
     m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(offset),
                        static_cast<GLsizeiptr>(data.size()), data.data());
     return true;
@@ -223,7 +221,7 @@ BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, Buffer
             return allocateBuffer(capacity, usage, nullptr, true);
         });
     if (!slice) return {};
-    const Buffer& target = m_buffers.at(slice.buffer.id);
+    const Buffer& target = *m_buffers.find(slice.buffer.id);
     if (target.mapped) {
         std::memcpy(target.mapped + slice.offset, data.data(), data.size());
     } else {
@@ -248,9 +246,7 @@ TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
         m_gl.BindTexture(texture.target, texture.name);
         m_gl.TexStorage2D(texture.target, 1, glFormat(shape.format).internal,
                           static_cast<GLsizei>(desc.width), static_cast<GLsizei>(desc.height));
-        const uint32_t id = m_nextId++;
-        m_textures.emplace(id, texture);
-        return {id};
+        return {m_textures.insert(texture)};
     }
     if (!supportsFormat(shape.format)) {
         logging::error("gl", "texture format is not supported by this adapter");
@@ -307,8 +303,7 @@ TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
         return {};
     }
 
-    const uint32_t id = m_nextId++;
-    m_textures.emplace(id, texture);
+    const uint32_t id = m_textures.insert(texture);
     if (desc.renderTarget && m_usingShared) m_pendingFramebuffers.push_back(id);
     return {id};
 }
@@ -355,8 +350,7 @@ TextureHandle OpenGLDevice::createMultisampled(const TextureShape& shape) {
         return {};
     }
 
-    const uint32_t id = m_nextId++;
-    m_textures.emplace(id, texture);
+    const uint32_t id = m_textures.insert(texture);
     if (!texture.depth && m_usingShared) m_pendingFramebuffers.push_back(id);
     return {id};
 }
@@ -378,13 +372,12 @@ GLuint OpenGLDevice::resolveSamples(Texture& texture) {
 bool OpenGLDevice::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
     const Scope scope(*this);
     m_applied = {};
-    const auto found = m_textures.find(texture.id);
-    if (m_recording || found == m_textures.end() ||
-        (!found->second.framebuffer && !found->second.depth)) {
+    const Texture* found = m_textures.find(texture.id);
+    if (m_recording || !found || (!found->framebuffer && !found->depth)) {
         logging::error("gl", "only render targets can be read, outside a frame");
         return false;
     }
-    const Texture& source = found->second;
+    const Texture& source = *found;
     if (source.shape.samples != 1) {
         logging::error("gl", "a multisampled texture is resolved before it is read");
         return false;
@@ -416,13 +409,12 @@ bool OpenGLDevice::readColor(const Texture& texture, std::span<std::byte> pixels
 ReadbackHandle OpenGLDevice::readback(TextureHandle texture, std::span<const Rect> areas) {
     const Scope scope(*this);
     m_applied = {};
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end() ||
-        (!found->second.framebuffer && !found->second.depth)) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found || (!found->framebuffer && !found->depth)) {
         logging::error("gl", "a readback takes a render target, inside a frame and outside a pass");
         return {};
     }
-    const Texture& source = found->second;
+    const Texture& source = *found;
     std::vector<Rect> resolved;
     Readback readback;
     if (!resolveReadback(source.shape, areas, "gl", resolved, readback.size)) return {};
@@ -454,19 +446,17 @@ ReadbackHandle OpenGLDevice::readback(TextureHandle texture, std::span<const Rec
     m_gl.BindBuffer(target, 0);
     readback.fence = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 
-    const uint32_t id = m_nextId++;
-    m_readbacks.emplace(id, readback);
-    return {id};
+    return {m_readbacks.insert(readback)};
 }
 
 ReadbackStatus OpenGLDevice::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
     const Scope scope(*this);
-    const auto found = m_readbacks.find(readback.id);
-    if (found == m_readbacks.end() || pixels.size() != found->second.size) {
+    const Readback* found = m_readbacks.find(readback.id);
+    if (!found || pixels.size() != found->size) {
         logging::error("gl", "unknown readback, or its buffer has the wrong size");
         return ReadbackStatus::Failed;
     }
-    const Readback& pending = found->second;
+    const Readback& pending = *found;
     if (m_recording && pending.serial == m_frameSerial) return ReadbackStatus::Pending;
     const GLenum state = m_gl.ClientWaitSync(pending.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
     if (state == GL_TIMEOUT_EXPIRED) return ReadbackStatus::Pending;
@@ -489,7 +479,7 @@ ReadbackStatus OpenGLDevice::collectReadback(ReadbackHandle readback, std::span<
     }
     if (!ok) logging::error("gl", "could not collect the readback");
     deleteReadback(pending);
-    m_readbacks.erase(found);
+    m_readbacks.erase(readback.id);
     return ok ? ReadbackStatus::Ready : ReadbackStatus::Failed;
 }
 
@@ -500,10 +490,10 @@ void OpenGLDevice::deleteReadback(const Readback& readback) {
 
 void OpenGLDevice::destroy(ReadbackHandle readback) {
     const Scope scope(*this);
-    const auto found = m_readbacks.find(readback.id);
-    if (found == m_readbacks.end()) return;
-    deleteReadback(found->second);
-    m_readbacks.erase(found);
+    const Readback* found = m_readbacks.find(readback.id);
+    if (!found) return;
+    deleteReadback(*found);
+    m_readbacks.erase(readback.id);
 }
 
 void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& region,
@@ -540,14 +530,14 @@ bool OpenGLDevice::updateTexture(TextureHandle texture, const TextureRegion& reg
                                  std::span<const std::byte> data) {
     const Scope scope(*this);
     m_applied = {};
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found) {
         logging::error("gl", "textures are updated inside a frame, outside a render pass");
         return false;
     }
-    if (!validRegion(found->second.shape, region, data.size(), "gl")) return false;
-    m_gl.BindTexture(found->second.target, found->second.name);
-    writeRegion(found->second, region, data);
+    if (!validRegion(found->shape, region, data.size(), "gl")) return false;
+    m_gl.BindTexture(found->target, found->name);
+    writeRegion(*found, region, data);
     return true;
 }
 
@@ -598,9 +588,7 @@ SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
         m_gl.SamplerParameterf(sampler, kTextureMaxAnisotropy,
                                std::clamp(desc.maxAnisotropy, 1.0f, m_maxAnisotropy));
 
-    const uint32_t id = m_nextId++;
-    m_samplers.emplace(id, sampler);
-    return {id};
+    return {m_samplers.insert(sampler)};
 }
 
 ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
@@ -629,19 +617,16 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
         return {};
     }
 
-    const uint32_t id = m_nextId++;
-    m_shaders.emplace(id, std::move(shader));
-    return {id};
+    return {m_shaders.insert(std::move(shader))};
 }
 
 PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     const Scope scope(*this);
     m_applied = {};
-    auto vertex = m_shaders.find(desc.vertex.id);
-    auto fragment = m_shaders.find(desc.fragment.id);
-    if (vertex == m_shaders.end() || fragment == m_shaders.end() ||
-        vertex->second.stage != ShaderStage::Vertex ||
-        fragment->second.stage != ShaderStage::Fragment) {
+    const Shader* vertex = m_shaders.find(desc.vertex.id);
+    const Shader* fragment = m_shaders.find(desc.fragment.id);
+    if (!vertex || !fragment || vertex->stage != ShaderStage::Vertex ||
+        fragment->stage != ShaderStage::Fragment) {
         logging::error("gl", "pipeline needs a vertex and a fragment shader");
         return {};
     }
@@ -665,7 +650,7 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
 
     Pipeline pipeline{m_gl.CreateProgram(),
                       -1,
-                      vertex->second.samplers,
+                      vertex->samplers,
                       layout,
                       {desc.vertexBuffers.begin(), desc.vertexBuffers.end()},
                       {desc.attributes.begin(), desc.attributes.end()},
@@ -678,7 +663,7 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     pipeline.depthClip = desc.depthClip;
     pipeline.targets.insert(pipeline.targets.end(), desc.extraTargets.begin(),
                             desc.extraTargets.end());
-    for (const SamplerBinding& binding : fragment->second.samplers) {
+    for (const SamplerBinding& binding : fragment->samplers) {
         const auto same = [&binding](const SamplerBinding& other) {
             return other.name == binding.name;
         };
@@ -686,8 +671,8 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
             pipeline.samplers.push_back(binding);
     }
 
-    m_gl.AttachShader(pipeline.program, vertex->second.name);
-    m_gl.AttachShader(pipeline.program, fragment->second.name);
+    m_gl.AttachShader(pipeline.program, vertex->name);
+    m_gl.AttachShader(pipeline.program, fragment->name);
     m_gl.LinkProgram(pipeline.program);
 
     GLint linked = 0;
@@ -708,58 +693,56 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
             static_cast<GLint>(unit));
     pipeline.baseInstance = m_gl.GetUniformLocation(pipeline.program, "SPIRV_Cross_BaseInstance");
 
-    const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, std::move(pipeline));
-    return {id};
+    return {m_pipelines.insert(std::move(pipeline))};
 }
 
 void OpenGLDevice::destroy(BufferHandle buffer) {
     const Scope scope(*this);
     m_applied = {};
-    auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient) return;
-    m_gl.DeleteBuffers(1, &found->second.name);
-    m_buffers.erase(found);
+    const Buffer* found = m_buffers.find(buffer.id);
+    if (!found || found->transient) return;
+    m_gl.DeleteBuffers(1, &found->name);
+    m_buffers.erase(buffer.id);
 }
 
 void OpenGLDevice::destroy(TextureHandle texture) {
     const Scope scope(*this);
     m_applied = {};
-    auto found = m_textures.find(texture.id);
-    if (found == m_textures.end()) return;
-    if (m_usingShared && found->second.framebuffer)
-        m_deadFramebuffers.push_back(found->second.framebuffer);
+    const Texture* found = m_textures.find(texture.id);
+    if (!found) return;
+    if (m_usingShared && found->framebuffer)
+        m_deadFramebuffers.push_back(found->framebuffer);
     else
-        m_gl.DeleteFramebuffers(1, &found->second.framebuffer);
-    m_gl.DeleteTextures(1, &found->second.name);
-    m_gl.DeleteTextures(1, &found->second.resolved);
-    m_textures.erase(found);
+        m_gl.DeleteFramebuffers(1, &found->framebuffer);
+    m_gl.DeleteTextures(1, &found->name);
+    m_gl.DeleteTextures(1, &found->resolved);
+    m_textures.erase(texture.id);
 }
 
 void OpenGLDevice::destroy(SamplerHandle sampler) {
     const Scope scope(*this);
     m_applied = {};
-    auto found = m_samplers.find(sampler.id);
-    if (found == m_samplers.end()) return;
-    m_gl.DeleteSamplers(1, &found->second);
-    m_samplers.erase(found);
+    const GLuint* found = m_samplers.find(sampler.id);
+    if (!found) return;
+    m_gl.DeleteSamplers(1, found);
+    m_samplers.erase(sampler.id);
 }
 
 void OpenGLDevice::destroy(ShaderHandle shader) {
     const Scope scope(*this);
-    auto found = m_shaders.find(shader.id);
-    if (found == m_shaders.end()) return;
-    m_gl.DeleteShader(found->second.name);
-    m_shaders.erase(found);
+    const Shader* found = m_shaders.find(shader.id);
+    if (!found) return;
+    m_gl.DeleteShader(found->name);
+    m_shaders.erase(shader.id);
 }
 
 void OpenGLDevice::destroy(PipelineHandle pipeline) {
     const Scope scope(*this);
     m_applied = {};
-    auto found = m_pipelines.find(pipeline.id);
-    if (found == m_pipelines.end()) return;
-    m_gl.DeleteProgram(found->second.program);
-    m_pipelines.erase(found);
+    const Pipeline* found = m_pipelines.find(pipeline.id);
+    if (!found) return;
+    m_gl.DeleteProgram(found->program);
+    m_pipelines.erase(pipeline.id);
 }
 
 } // namespace stratus::opengl

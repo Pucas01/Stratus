@@ -268,26 +268,29 @@ VulkanDevice::~VulkanDevice() {
             releaseRetired(frame);
         for (const std::function<void()>& release : m_retiredOutsideFrame)
             release();
-        for (auto& [id, readback] : m_readbacks)
+        m_readbacks.forEach([this](Readback& readback) {
             vmaDestroyBuffer(m_allocator, readback.buffer, readback.allocation);
-        for (auto& [id, pipeline] : m_pipelines)
+        });
+        m_pipelines.forEach([this](Pipeline& pipeline) {
             vkDestroyPipeline(m_device.device, pipeline.handle, nullptr);
-        for (auto& [id, shader] : m_shaders)
+        });
+        m_shaders.forEach([this](Shader& shader) {
             vkDestroyShaderModule(m_device.device, shader.module, nullptr);
-        for (auto& [id, buffer] : m_buffers)
+        });
+        m_buffers.forEach([this](Buffer& buffer) {
             vmaDestroyBuffer(m_allocator, buffer.handle, buffer.allocation);
-        for (auto& [id, texture] : m_textures) {
+        });
+        m_textures.forEach([this](Texture& texture) {
             vkDestroyImageView(m_device.device, texture.attachmentView, nullptr);
             vkDestroyImageView(m_device.device, texture.view, nullptr);
             for (VkImageView view : texture.storageViews)
                 vkDestroyImageView(m_device.device, view, nullptr);
             vmaDestroyImage(m_allocator, texture.image, texture.allocation);
             vmaDestroyImage(m_allocator, texture.resolved, texture.resolvedAllocation);
-        }
-        for (auto& [id, scene] : m_scenes)
-            destroyScene(scene);
-        for (auto& [id, sampler] : m_samplers)
-            vkDestroySampler(m_device.device, sampler, nullptr);
+        });
+        m_scenes.forEach([this](Scene& scene) { destroyScene(scene); });
+        m_samplers.forEach(
+            [this](VkSampler sampler) { vkDestroySampler(m_device.device, sampler, nullptr); });
         vkDestroyPipelineLayout(m_device.device, m_pipelineLayout, nullptr);
         for (VkDescriptorSetLayout layout : m_setLayouts)
             vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);

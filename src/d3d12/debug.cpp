@@ -23,7 +23,8 @@ BufferHandle D3D12Device::createBuffer(const BufferDesc& desc) {
     const BufferHandle handle = makeBuffer(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(m_buffers.at(handle.id).resource.Get(), desc.name);
+        if (const Buffer* buffer = m_buffers.find(handle.id))
+            setName(buffer->resource.Get(), desc.name);
     }
     return handle;
 }
@@ -32,7 +33,8 @@ TextureHandle D3D12Device::createTexture(const TextureDesc& desc) {
     const TextureHandle handle = makeTexture(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(m_textures.at(handle.id).resource.Get(), desc.name);
+        if (const Texture* texture = m_textures.find(handle.id))
+            setName(texture->resource.Get(), desc.name);
     }
     return handle;
 }
@@ -41,7 +43,8 @@ PipelineHandle D3D12Device::createPipeline(const PipelineDesc& desc) {
     const PipelineHandle handle = makePipeline(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(m_pipelines.at(handle.id).state.Get(), desc.name);
+        if (const Pipeline* pipeline = m_pipelines.find(handle.id))
+            setName(pipeline->state.Get(), desc.name);
     }
     return handle;
 }
@@ -50,7 +53,8 @@ PipelineHandle D3D12Device::createComputePipeline(const ComputePipelineDesc& des
     const PipelineHandle handle = makeComputePipeline(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(m_pipelines.at(handle.id).state.Get(), desc.name);
+        if (const Pipeline* pipeline = m_pipelines.find(handle.id))
+            setName(pipeline->state.Get(), desc.name);
     }
     return handle;
 }
@@ -131,11 +135,11 @@ void D3D12Device::popGroup() {
 MemoryStats D3D12Device::memoryStats() {
     const std::lock_guard lock(m_mutex);
     MemoryStats stats;
-    for (const auto& [id, buffer] : m_buffers)
-        stats.bufferBytes += buffer.size;
-    for (const auto& [id, texture] : m_textures)
+    m_buffers.forEach([&](const Buffer& buffer) { stats.bufferBytes += buffer.size; });
+    m_textures.forEach([&](const Texture& texture) {
         stats.textureBytes +=
             textureDataBytes(texture.shape, texture.shape.levels) * texture.shape.samples;
+    });
     DXGI_QUERY_VIDEO_MEMORY_INFO info{};
     if (m_adapter &&
         SUCCEEDED(m_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
