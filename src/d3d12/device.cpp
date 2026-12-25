@@ -162,6 +162,11 @@ bool D3D12Device::init(const DeviceDesc& desc) {
     m_rtvDescriptors.init(m_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     m_dsvDescriptors.init(m_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
     m_scratchRtv = m_rtvDescriptors.allocate();
+    m_nullStorage = m_viewDescriptors.allocate();
+    D3D12_UNORDERED_ACCESS_VIEW_DESC nothing{};
+    nothing.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    nothing.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    m_device->CreateUnorderedAccessView(nullptr, nullptr, &nothing, m_nullStorage);
 
     for (Frame& frame : m_frames) {
         if (!check(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -213,6 +218,18 @@ bool D3D12Device::createRootSignatures() {
         m_device.Get(), {kRootCount, parameters.data(), 0, nullptr,
                          D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT});
 
+    D3D12_DESCRIPTOR_RANGE images{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kMaxStorageTextureSlots,
+                                  kMaxBufferSlots, 2, 0};
+    std::array<D3D12_ROOT_PARAMETER, kComputeRootCount> compute{};
+    std::copy_n(parameters.begin(), kConstantRoot + 1, compute.begin());
+    for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot)
+        compute[kStorageRoot + slot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    compute[kImageRoot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    compute[kImageRoot].DescriptorTable = {1, &images};
+    m_computeSignature = createRootSignature(
+        m_device.Get(),
+        {kComputeRootCount, compute.data(), 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
+
     D3D12_DESCRIPTOR_RANGE source{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     std::array<D3D12_ROOT_PARAMETER, 2> blit{};
     blit[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -237,7 +254,8 @@ bool D3D12Device::createRootSignatures() {
 
     m_blitVertex = compileBlit("blitVertex", "vs_5_1");
     m_blitFragment = compileBlit("blitFragment", "ps_5_1");
-    return m_rootSignature && m_blitSignature && m_blitVertex && m_blitFragment;
+    return m_rootSignature && m_computeSignature && m_blitSignature && m_blitVertex &&
+           m_blitFragment;
 }
 
 bool D3D12Device::createSwapchain(void* window) {

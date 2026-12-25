@@ -19,6 +19,19 @@
 
 namespace stratus {
 
+void CommandList::setStorageTexture(uint32_t, TextureHandle, uint32_t) {
+    logging::error("device", "this backend has no storage textures");
+}
+
+void CommandList::dispatch(uint32_t, uint32_t, uint32_t) {
+    logging::error("device", "this backend has no compute shaders");
+}
+
+PipelineHandle Device::createComputePipeline(const ComputePipelineDesc&) {
+    logging::error("device", "this backend has no compute shaders");
+    return {};
+}
+
 std::unique_ptr<Device> createDevice(const DeviceDesc& desc) {
     switch (desc.backend) {
         case Backend::Vulkan:

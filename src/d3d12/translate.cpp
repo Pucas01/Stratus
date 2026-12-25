@@ -51,7 +51,9 @@ bool translate(const ShaderDesc& desc, std::string& source) {
 
     try {
         spirv_cross::CompilerHLSL compiler(std::move(words));
-        const spv::ExecutionModel stage = desc.stage == ShaderStage::Vertex
+        const bool compute = desc.stage == ShaderStage::Compute;
+        const spv::ExecutionModel stage = compute ? spv::ExecutionModelGLCompute
+                                          : desc.stage == ShaderStage::Vertex
                                               ? spv::ExecutionModelVertex
                                               : spv::ExecutionModelFragment;
         compiler.set_entry_point(desc.entryPoint, stage);
@@ -69,11 +71,22 @@ bool translate(const ShaderDesc& desc, std::string& source) {
             !insideLayout(compiler, resources.storage_buffers, kStorageSpace, kMaxBufferSlots) ||
             !insideLayout(compiler, resources.uniform_buffers, kUniformSpace, kMaxUniformSlots))
             return false;
-        if (!resources.sampled_images.empty() || !resources.storage_images.empty()) {
+        if (!resources.sampled_images.empty()) {
             logging::error("d3d12", "shaders take separate textures and samplers");
             return false;
         }
+        for (const spirv_cross::Resource& image : resources.storage_images) {
+            const uint32_t binding = compiler.get_decoration(image.id, spv::DecorationBinding);
+            const uint32_t group = compiler.get_decoration(image.id, spv::DecorationDescriptorSet);
+            if (compute && group == kStorageSpace && binding >= kMaxBufferSlots &&
+                binding < kMaxBufferSlots + kMaxStorageTextureSlots)
+                continue;
+            logging::error("d3d12", "shader binding (%u, %u) is outside the binding layout",
+                           binding, group);
+            return false;
+        }
         for (const spirv_cross::Resource& buffer : resources.storage_buffers) {
+            if (compute) break;
             if (compiler.get_buffer_block_flags(buffer.id).get(spv::DecorationNonWritable))
                 continue;
             logging::error("d3d12", "storage buffers are read only");
@@ -82,7 +95,10 @@ bool translate(const ShaderDesc& desc, std::string& source) {
 
         addBindings(compiler, stage, kTextureSpace, kMaxTextureSlots);
         addBindings(compiler, stage, kSamplerSpace, kMaxSamplerSlots);
-        addBindings(compiler, stage, kStorageSpace, kMaxBufferSlots);
+        addBindings(compiler, stage, kStorageSpace,
+                    compute ? kMaxBufferSlots + kMaxStorageTextureSlots : kMaxBufferSlots);
+        for (uint32_t slot = 0; compute && slot < kMaxBufferSlots; ++slot)
+            compiler.set_hlsl_force_storage_buffer_as_uav(kStorageSpace, slot);
         addBindings(compiler, stage, kUniformSpace, kMaxUniformSlots);
         spirv_cross::HLSLResourceBinding constants;
         constants.stage = stage;

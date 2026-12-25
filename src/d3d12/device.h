@@ -34,6 +34,8 @@ inline constexpr UINT kStorageRoot = kUniformRoot + kMaxUniformSlots;
 inline constexpr UINT kConstantRoot = kStorageRoot + kMaxBufferSlots;
 inline constexpr UINT kVertexInfoRoot = kConstantRoot + 1;
 inline constexpr UINT kRootCount = kVertexInfoRoot + 1;
+inline constexpr UINT kImageRoot = kConstantRoot + 1;
+inline constexpr UINT kComputeRootCount = kImageRoot + 1;
 
 bool check(HRESULT result, const char* what);
 void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
@@ -48,6 +50,8 @@ struct Buffer {
     BufferUsage usage = BufferUsage::Storage;
     size_t size = 0;
     bool transient = false;
+    D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+    uint64_t stateFrame = 0;
 };
 
 struct Texture {
@@ -59,6 +63,8 @@ struct Texture {
     D3D12_CPU_DESCRIPTOR_HANDLE srv{};
     D3D12_CPU_DESCRIPTOR_HANDLE rtv{};
     D3D12_CPU_DESCRIPTOR_HANDLE dsv{};
+    std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> uavs;
+    bool storage = false;
     bool renderTarget = false;
     bool depth = false;
 };
@@ -76,6 +82,7 @@ struct Pipeline {
     std::array<uint32_t, kMaxVertexBuffers> strides{};
     uint32_t vertexSlots = 0;
     D3D12_PRIMITIVE_TOPOLOGY topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    bool compute = false;
 };
 
 struct ReadbackRegion {
@@ -131,6 +138,11 @@ public:
     SamplerHandle createSampler(const SamplerDesc& desc) override;
     ShaderHandle createShader(const ShaderDesc& desc) override;
     PipelineHandle createPipeline(const PipelineDesc& desc) override;
+    PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
+    bool supportsCompute() const override { return true; }
+    bool supportsStorage(TextureFormat format) const override;
+    void setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) override;
+    void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
     void destroy(BufferHandle buffer) override;
     void destroy(TextureHandle texture) override;
     void destroy(SamplerHandle sampler) override;
@@ -187,6 +199,12 @@ private:
     BufferHandle makeBuffer(const BufferDesc& desc);
     TextureHandle makeTexture(const TextureDesc& desc);
     PipelineHandle makePipeline(const PipelineDesc& desc);
+    PipelineHandle makeComputePipeline(const ComputePipelineDesc& desc);
+    void require(Buffer& buffer, D3D12_RESOURCE_STATES state);
+    Buffer& boundBuffer(uint32_t id, BufferUsage usage, BufferHandle fallback, uint32_t& offset);
+    bool samplerTable(D3D12_GPU_DESCRIPTOR_HANDLE& samplers);
+    void copyTextures(const DescriptorTable& table);
+    bool isStorageBound(uint32_t texture) const;
     void emitPushGroup(const char* name);
     void emitPopGroup();
     bool createTimers();
@@ -250,6 +268,11 @@ private:
     ComPtr<ID3D12GraphicsCommandList> m_list;
     ComPtr<ID3D12InfoQueue> m_infoQueue;
     ComPtr<ID3D12RootSignature> m_rootSignature;
+    ComPtr<ID3D12RootSignature> m_computeSignature;
+    D3D12_CPU_DESCRIPTOR_HANDLE m_nullStorage{};
+    uint32_t m_computePipeline = 0;
+    std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorage{};
+    std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorageLevels{};
     ComPtr<ID3D12RootSignature> m_blitSignature;
     ComPtr<ID3DBlob> m_blitVertex;
     ComPtr<ID3DBlob> m_blitFragment;

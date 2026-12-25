@@ -193,7 +193,9 @@ std::vector<std::byte> CachingCompiler::build(const ShaderSource& source) {
         if (module)
             module->findAndCheckEntryPoint(
                 source.entryPoint,
-                source.stage == ShaderStage::Vertex ? SLANG_STAGE_VERTEX : SLANG_STAGE_FRAGMENT,
+                source.stage == ShaderStage::Vertex    ? SLANG_STAGE_VERTEX
+                : source.stage == ShaderStage::Compute ? SLANG_STAGE_COMPUTE
+                                                       : SLANG_STAGE_FRAGMENT,
                 entry.writeRef(), log.writeRef());
 
         Slang::ComPtr<slang::IComponentType> composed;

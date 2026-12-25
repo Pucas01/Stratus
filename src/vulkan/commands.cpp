@@ -67,6 +67,21 @@ void transitionDepth(VkCommandBuffer commands, VkImage image, VkImageLayout from
     vkCmdPipelineBarrier2(commands, &dependency);
 }
 
+void memoryBarrier(VkCommandBuffer commands) {
+    VkMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(commands, &dependency);
+}
+
 } // namespace
 
 CommandList* VulkanDevice::beginFrame() {
@@ -111,6 +126,7 @@ CommandList* VulkanDevice::beginFrame() {
     m_target = 0;
     m_depthTarget = 0;
     m_pipeline = 0;
+    m_computePipeline = 0;
     m_pipelineMatchesPass = false;
     m_vertexSlots = 0;
     m_hasIndexBuffer = false;
@@ -387,6 +403,12 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
     auto found = m_pipelines.find(pipeline.id);
     if (found == m_pipelines.end()) return;
+    if (found->second.compute) {
+        m_computePipeline = pipeline.id;
+        vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          found->second.handle);
+        return;
+    }
     m_pipeline = pipeline.id;
     m_pipelineMatchesPass = found->second.layout == m_passLayout;
     if (!m_pipelineMatchesPass) {
@@ -468,6 +490,37 @@ void VulkanDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
     if (!prepareDraw()) return;
     vkCmdDrawIndexed(m_frames[m_frameIndex].commands, indexCount, instanceCount, firstIndex,
                      vertexOffset, firstInstance);
+}
+
+void VulkanDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
+    const std::lock_guard lock(m_mutex);
+    if (!m_recording || m_inPass || !m_pipelines.contains(m_computePipeline)) {
+        logging::error("vk", "dispatch needs a compute pipeline, outside a render pass");
+        return;
+    }
+    if (!bindCompute()) return;
+
+    std::vector<const Texture*> written;
+    for (const uint32_t id : m_boundStorage) {
+        const auto found = m_textures.find(id);
+        if (found == m_textures.end() || std::ranges::find(written, &found->second) != written.end())
+            continue;
+        written.push_back(&found->second);
+    }
+    const auto fallback = m_textures.find(m_defaultStorage.id);
+    written.push_back(&fallback->second);
+
+    const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
+    const auto move = [&](VkImageLayout from, VkImageLayout to) {
+        for (const Texture* texture : written)
+            transition(commands, texture->image, texture->shape.layers, from, to,
+                       VK_IMAGE_ASPECT_COLOR_BIT, 0, texture->shape.levels);
+    };
+    memoryBarrier(commands);
+    move(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
+    vkCmdDispatch(commands, groupsX, groupsY, groupsZ);
+    move(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    memoryBarrier(commands);
 }
 
 bool VulkanDevice::presentImage() {

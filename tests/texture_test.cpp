@@ -1311,6 +1311,102 @@ void testRejected(Context& context) {
     context.device.destroy(texture);
 }
 
+void testCompute(Context& context) {
+    stratus::Device& device = context.device;
+    if (!device.supportsCompute()) return;
+
+    const auto fill = device.createComputePipeline(
+        {.shader = testing::loadShader(device, stratus::ShaderStage::Compute,
+                                       "test_compute.comp.spv", "csFill"),
+         .name = "fill"});
+    const auto sum = device.createComputePipeline(
+        {.shader = testing::loadShader(device, stratus::ShaderStage::Compute,
+                                       "test_compute.sum.spv", "csSum")});
+    const auto filled =
+        device.createTexture({.width = 8, .height = 8, .storage = true, .mipLevels = 2});
+    const auto drawn = device.createTexture({.width = 4, .height = 4, .renderTarget = true});
+    const auto result = device.createTexture(
+        {.width = 4, .height = 4, .renderTarget = true, .storage = true});
+    const std::array<float, 4> zero{};
+    const auto values = device.createBuffer({std::as_bytes(std::span(zero))});
+    const auto show = device.createPipeline(
+        {.vertex = testing::loadShader(device, stratus::ShaderStage::Vertex,
+                                       "test_compute.vert.spv", "vsMain"),
+         .fragment = testing::loadShader(device, stratus::ShaderStage::Fragment,
+                                         "test_compute.frag.spv", "psMain"),
+         .colorFormat = stratus::TextureFormat::RGBA8});
+    const auto shown = device.createTexture({.width = 4, .height = 4, .renderTarget = true});
+    context.expect(fill && sum && filled && drawn && result && values && show && shown,
+                   "could not create the compute scene");
+    if (!context.passed) return;
+
+    const float quarter = 64.0f / 255.0f;
+    const float half = 128.0f / 255.0f;
+    const float eighth = 32.0f / 255.0f;
+    const std::array<float, 8> constants{quarter, 0, 0, 1, 0, half, 0, 0};
+    const std::array<float, 4> added{0, 0, eighth, 0};
+
+    for (int frame = 0; frame < 3; ++frame) {
+        stratus::CommandList* commands = device.beginFrame();
+        context.expect(commands, "no frame for compute");
+        if (!commands) return;
+        commands->beginRenderPass({.target = drawn, .clearColor = {0, 0, eighth, 0}});
+        commands->endRenderPass();
+
+        commands->setPipeline(fill);
+        commands->setConstants(std::as_bytes(std::span(constants)));
+        commands->setStorageTexture(0, filled, 1);
+        commands->setBuffer(0, values);
+        commands->dispatch(1, 1);
+
+        commands->setPipeline(sum);
+        commands->setStorageTexture(0, {});
+        commands->setStorageTexture(1, result);
+        commands->setTexture(0, filled);
+        commands->setTexture(1, drawn);
+        commands->setUniformBuffer(
+            0, commands->writeTransient(std::as_bytes(std::span(added)),
+                                        stratus::BufferUsage::Uniform)
+                   .buffer);
+        commands->dispatch(1, 1);
+
+        commands->beginRenderPass({.target = shown});
+        commands->setPipeline(show);
+        commands->setBuffer(0, values);
+        commands->draw(3);
+        commands->endRenderPass();
+        device.endFrame();
+    }
+
+    Image pixels(4 * 4 * kBytesPerPixel);
+    context.expect(device.readTexture(result, pixels), "could not read the compute result");
+    const std::array<int, 4> expected{64, 128, 64, 255};
+    bool matches = true;
+    for (size_t i = 0; i < pixels.size(); ++i)
+        matches &= std::abs(std::to_integer<int>(pixels[i]) - expected[i % 4]) <= kTolerance;
+    if (!matches)
+        stratus::logging::error("test", "compute gave %d %d %d %d",
+                                std::to_integer<int>(pixels[0]), std::to_integer<int>(pixels[1]),
+                                std::to_integer<int>(pixels[2]), std::to_integer<int>(pixels[3]));
+    context.expect(matches, "compute result is wrong");
+
+    context.expect(device.readTexture(shown, pixels), "could not read the drawn buffer");
+    const std::array<int, 4> written{0, 128, 0, 0};
+    bool drawnMatches = true;
+    for (size_t i = 0; i < pixels.size(); ++i)
+        drawnMatches &= std::abs(std::to_integer<int>(pixels[i]) - written[i % 4]) <= kTolerance;
+    context.expect(drawnMatches, "a draw did not read the buffer a shader wrote");
+
+    device.destroy(shown);
+    device.destroy(show);
+    device.destroy(values);
+    device.destroy(result);
+    device.destroy(drawn);
+    device.destroy(filled);
+    device.destroy(sum);
+    device.destroy(fill);
+}
+
 bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     const auto device = stratus::createDevice({.backend = backend, .validation = validation});
     if (!device) {
@@ -1341,6 +1437,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testCompressedMips(context);
     testUpdates(context);
     testTargets(context);
+    testCompute(context);
     testMultipleTargets(context);
     testMultisample(context);
     testFloatDepth(context);

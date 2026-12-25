@@ -127,6 +127,26 @@ bool D3D12Device::supportsFormat(TextureFormat format) const {
     return (support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != 0;
 }
 
+bool D3D12Device::supportsStorage(TextureFormat format) const {
+    switch (format) {
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA16F:
+        case TextureFormat::R32F:
+        case TextureFormat::R8:
+        case TextureFormat::RG8:
+        case TextureFormat::R16F:
+        case TextureFormat::RG16F: break;
+        default: return false;
+    }
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
+    support.Format = viewFormat(format);
+    if (FAILED(m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support,
+                                             sizeof(support))))
+        return false;
+    return (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) &&
+           (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE);
+}
+
 uint32_t D3D12Device::sampleCounts() const {
     uint32_t supported = 1;
     for (const uint32_t samples : {2u, 4u, 8u}) {
@@ -166,6 +186,22 @@ void D3D12Device::createViews(Texture& texture) {
     texture.srv = m_viewDescriptors.allocate();
     m_device->CreateShaderResourceView(texture.resource.Get(), &view, texture.srv);
 
+    for (uint32_t level = 0; texture.storage && level < shape.levels; ++level) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC storage{};
+        storage.Format = viewFormat(shape.format);
+        if (texture.type == TextureType::Texture2DArray) {
+            storage.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+            storage.Texture2DArray.MipSlice = level;
+            storage.Texture2DArray.ArraySize = shape.layers;
+        } else {
+            storage.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            storage.Texture2D.MipSlice = level;
+        }
+        texture.uavs.push_back(m_viewDescriptors.allocate());
+        m_device->CreateUnorderedAccessView(texture.resource.Get(), nullptr, &storage,
+                                            texture.uavs.back());
+    }
+
     if (!texture.renderTarget) return;
     if (texture.depth) {
         D3D12_DEPTH_STENCIL_VIEW_DESC depth{};
@@ -194,6 +230,8 @@ void D3D12Device::releaseViews(Texture& texture) {
     m_viewDescriptors.free(texture.srv);
     m_rtvDescriptors.free(texture.rtv);
     m_dsvDescriptors.free(texture.dsv);
+    for (const D3D12_CPU_DESCRIPTOR_HANDLE storage : texture.uavs)
+        m_viewDescriptors.free(storage);
 }
 
 TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
@@ -211,9 +249,16 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
         return {};
     }
 
+    if (desc.storage && (desc.type == TextureType::Cube || shape.samples > 1 ||
+                         !supportsStorage(shape.format))) {
+        logging::error("d3d12", "this texture cannot be a storage texture");
+        return {};
+    }
+
     Texture texture;
     texture.shape = shape;
     texture.type = desc.type;
+    texture.storage = desc.storage;
     texture.renderTarget = desc.renderTarget;
     texture.depth = isDepth(shape.format);
     if (desc.swizzle != ComponentMapping{})
@@ -235,6 +280,7 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
         info.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     else if (desc.renderTarget || mipmapped)
         info.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    if (desc.storage) info.Flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
     const bool upload = !texture.depth && shape.samples == 1;
     D3D12_HEAP_PROPERTIES heap{};

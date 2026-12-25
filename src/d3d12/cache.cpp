@@ -83,7 +83,9 @@ void write(const std::filesystem::path& path, ID3DBlob* code) {
 
 ComPtr<ID3DBlob> compile(const std::string& source, ShaderStage stage,
                          const std::filesystem::path& cacheDirectory) {
-    const char* profile = stage == ShaderStage::Vertex ? "vs_5_1" : "ps_5_1";
+    const char* profile = stage == ShaderStage::Vertex    ? "vs_5_1"
+                          : stage == ShaderStage::Compute ? "cs_5_1"
+                                                          : "ps_5_1";
     std::filesystem::path path;
     if (!cacheDirectory.empty()) {
         path = cacheDirectory / cacheName(source, profile);

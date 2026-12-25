@@ -27,6 +27,8 @@ enum class Backend {
 enum class ShaderStage {
     Vertex,
     Fragment,
+    /// Needs Device::supportsCompute.
+    Compute,
 };
 
 /// @brief Kind of native window passed to createDevice.
@@ -230,6 +232,8 @@ inline constexpr uint32_t kMaxTextureSlots = 8;
 inline constexpr uint32_t kMaxSamplerSlots = 8;
 /// @brief Storage buffer binding slots.
 inline constexpr uint32_t kMaxBufferSlots = 4;
+/// @brief Storage texture binding slots.
+inline constexpr uint32_t kMaxStorageTextureSlots = 4;
 /// @brief Uniform buffer binding slots.
 inline constexpr uint32_t kMaxUniformSlots = 8;
 /// @brief Upper bound on the size of one uniform block. An adapter may allow less.
@@ -356,6 +360,8 @@ struct TextureDesc {
     uint32_t layers = 1;
     /// Required to draw into the texture or read it back. Color targets have one mip level.
     bool renderTarget = false;
+    /// Lets compute shaders write the texture. Needs Device::supportsStorage.
+    bool storage = false;
     /// Tightly packed levels, largest first. Only the first when generateMipmaps is set.
     std::span<const std::byte> data;
     /// Number of levels, or kFullMipChain.
@@ -487,6 +493,13 @@ struct PipelineDesc {
     const char* name = nullptr;
 };
 
+/// @brief Options for Device::createComputePipeline.
+struct ComputePipelineDesc {
+    ShaderHandle shader;
+    /// name shown in graphics debuggers such as RenderDoc. Optional.
+    const char* name = nullptr;
+};
+
 /// @brief Targets and load behaviour of a render pass.
 struct RenderPassDesc {
     /// First color target. Leave empty for the window.
@@ -522,7 +535,8 @@ struct BlitDesc {
 /// @brief Commands of one frame, returned by Device::beginFrame.
 ///
 /// Shader bindings are numbered as `[[vk::binding(slot, set)]]`: set 0 holds textures,
-/// set 1 samplers, set 2 storage buffers and set 3 uniform buffers.
+/// set 1 samplers, set 2 storage buffers and set 3 uniform buffers. Compute shaders also
+/// take storage textures in set 2, at binding kMaxBufferSlots + slot.
 class CommandList {
 public:
     virtual ~CommandList() = default;
@@ -548,6 +562,13 @@ public:
     /// @brief Binds a storage buffer to a slot in set 2.
     /// @param offset Multiple of kStorageOffsetAlignment.
     virtual void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
+    /// @brief Binds one level of a storage texture for the next dispatch.
+    virtual void setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel = 0);
+    /// @brief Runs the bound compute pipeline. Call outside a render pass.
+    ///
+    /// The counts are thread groups. Later commands see what the shader wrote. A texture bound
+    /// as storage cannot be sampled by the same dispatch.
+    virtual void dispatch(uint32_t groupsX, uint32_t groupsY = 1, uint32_t groupsZ = 1);
     /// @brief Binds a uniform buffer to a slot in set 3.
     /// @param offset Multiple of kUniformOffsetAlignment.
     virtual void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset = 0) = 0;
@@ -646,6 +667,8 @@ public:
     virtual ShaderHandle createShader(const ShaderDesc& desc) = 0;
     /// @brief Creates a pipeline. Its shaders can be destroyed afterwards.
     virtual PipelineHandle createPipeline(const PipelineDesc& desc) = 0;
+    /// @brief Creates a compute pipeline. Bind it with CommandList::setPipeline.
+    virtual PipelineHandle createComputePipeline(const ComputePipelineDesc& desc);
     /// @name Destruction
     /// Resources are released once the GPU is done with them.
     /// @{
@@ -660,6 +683,10 @@ public:
     /// @}
     /// @brief Whether textures of this format can be created.
     virtual bool supportsFormat(TextureFormat format) const = 0;
+    /// @brief Whether compute pipelines work. Only Vulkan and D3D12 have them so far.
+    virtual bool supportsCompute() const { return false; }
+    /// @brief Whether storage textures of this format can be created.
+    virtual bool supportsStorage(TextureFormat) const { return false; }
     /// @brief Whether FillMode::Wireframe works.
     virtual bool supportsWireframe() const = 0;
     /// @brief Whether PipelineDesc::depthClip can be turned off.

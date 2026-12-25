@@ -43,6 +43,15 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     return handle;
 }
 
+PipelineHandle VulkanDevice::createComputePipeline(const ComputePipelineDesc& desc) {
+    const PipelineHandle handle = makeComputePipeline(desc);
+    if (handle && desc.name) {
+        const std::lock_guard lock(m_mutex);
+        setName(VK_OBJECT_TYPE_PIPELINE, m_pipelines.at(handle.id).handle, desc.name);
+    }
+    return handle;
+}
+
 void VulkanDevice::writeTimestamp(std::optional<uint32_t> query) {
     if (query && m_queryPools[m_frameIndex])
         vkCmdWriteTimestamp2(m_frames[m_frameIndex].commands,

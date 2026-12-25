@@ -101,6 +101,9 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     VkPhysicalDeviceFeatures independent{};
     independent.independentBlend = VK_TRUE;
     m_hasIndependentBlend = physical.value().enable_features_if_present(independent);
+    VkPhysicalDeviceFeatures storageFormats{};
+    storageFormats.shaderStorageImageExtendedFormats = VK_TRUE;
+    m_hasStorageFormats = physical.value().enable_features_if_present(storageFormats);
     VkPhysicalDeviceFeatures lines{};
     lines.fillModeNonSolid = VK_TRUE;
     m_hasWireframe = physical.value().enable_features_if_present(lines);
@@ -152,6 +155,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         m_presentQueue = presentQueue.value();
     }
     m_graphicsFamily = m_device.get_queue_index(vkb::QueueType::graphics).value();
+    m_hasCompute = m_device.queue_families[m_graphicsFamily].queueFlags & VK_QUEUE_COMPUTE_BIT;
 
     chooseDepthFormat();
 
@@ -245,6 +249,8 @@ VulkanDevice::~VulkanDevice() {
         for (auto& [id, texture] : m_textures) {
             vkDestroyImageView(m_device.device, texture.attachmentView, nullptr);
             vkDestroyImageView(m_device.device, texture.view, nullptr);
+            for (VkImageView view : texture.storageViews)
+                vkDestroyImageView(m_device.device, view, nullptr);
             vmaDestroyImage(m_allocator, texture.image, texture.allocation);
             vmaDestroyImage(m_allocator, texture.resolved, texture.resolvedAllocation);
         }

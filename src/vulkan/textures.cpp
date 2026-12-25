@@ -5,11 +5,10 @@
 #include <cstring>
 
 namespace stratus::vulkan {
-namespace {
 
 void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
-                VkImageLayout to, VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT,
-                uint32_t baseLevel = 0, uint32_t levels = 1) {
+                VkImageLayout to, VkImageAspectFlags aspects, uint32_t baseLevel,
+                uint32_t levels) {
     VkImageMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -29,6 +28,8 @@ void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImag
     dependency.pImageMemoryBarriers = &barrier;
     vkCmdPipelineBarrier2(commands, &dependency);
 }
+
+namespace {
 
 void generateLevels(VkCommandBuffer commands, VkImage image, const TextureShape& shape) {
     for (uint32_t level = 1; level < shape.levels; ++level) {
@@ -226,6 +227,41 @@ bool VulkanDevice::supportsFormat(TextureFormat format) const {
     VkFormatFeatureFlags kNeeded = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     if (format != TextureFormat::R32F) kNeeded |= VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     return (properties.optimalTilingFeatures & kNeeded) == kNeeded;
+}
+
+bool VulkanDevice::supportsStorage(TextureFormat format) const {
+    if (!m_hasCompute) return false;
+    switch (format) {
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA16F:
+        case TextureFormat::R32F: break;
+        case TextureFormat::R8:
+        case TextureFormat::RG8:
+        case TextureFormat::R16F:
+        case TextureFormat::RG16F:
+            if (!m_hasStorageFormats) return false;
+            break;
+        default: return false;
+    }
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(m_device.physical_device.physical_device,
+                                        textureFormat(format), &properties);
+    return properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
+}
+
+bool VulkanDevice::createStorageViews(Texture& texture, const VkImageViewCreateInfo& info) {
+    VkImageViewCreateInfo level = info;
+    level.components = {};
+    level.subresourceRange.levelCount = 1;
+    for (uint32_t i = 0; i < texture.shape.levels; ++i) {
+        level.subresourceRange.baseMipLevel = i;
+        VkImageView view = VK_NULL_HANDLE;
+        if (!check(vkCreateImageView(m_device.device, &level, nullptr, &view),
+                   "vkCreateImageView"))
+            return false;
+        texture.storageViews.push_back(view);
+    }
+    return true;
 }
 
 bool VulkanDevice::canGenerateMipmaps(VkFormat format) const {
@@ -550,6 +586,11 @@ TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
     if (!resolveTexture(desc, "vk", shape) || !validSize(shape, desc.type, m_limits, "vk"))
         return {};
     if (!validSamples(shape.samples, m_sampleCounts, "vk")) return {};
+    if (desc.storage && (desc.type == TextureType::Cube || shape.samples > 1 ||
+                         !supportsStorage(shape.format))) {
+        logging::error("vk", "this texture cannot be a storage texture");
+        return {};
+    }
     if (isDepth(shape.format)) return createDepthTexture(desc);
     if (shape.samples > 1) return createMultisampled(shape);
     if (!supportsFormat(shape.format)) {
@@ -586,6 +627,7 @@ TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
     imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if (!isCompressed(shape.format)) imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (desc.renderTarget) imageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (desc.storage) imageInfo.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 
     VmaAllocationCreateInfo imageAllocation{};
     imageAllocation.usage = VMA_MEMORY_USAGE_AUTO;
@@ -636,9 +678,12 @@ TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
         check(vmaCopyMemoryToAllocation(m_allocator, source.data(), stagingAllocation, 0, expected),
               "vmaCopyMemoryToAllocation");
     if (!staged) vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
-    const bool ok = staged && uploadTexture(texture.image, staging, stagingAllocation, shape,
-                                            desc.generateMipmaps);
+    bool ok = staged && uploadTexture(texture.image, staging, stagingAllocation, shape,
+                                      desc.generateMipmaps);
+    if (ok && desc.storage) ok = createStorageViews(texture, viewInfo);
     if (!ok) {
+        for (VkImageView view : texture.storageViews)
+            vkDestroyImageView(m_device.device, view, nullptr);
         vkDestroyImageView(m_device.device, texture.view, nullptr);
         vmaDestroyImage(m_allocator, texture.image, texture.allocation);
         return {};
@@ -842,6 +887,8 @@ void VulkanDevice::destroy(TextureHandle texture) {
     retire([this, gone = found->second] {
         vkDestroyImageView(m_device.device, gone.attachmentView, nullptr);
         vkDestroyImageView(m_device.device, gone.view, nullptr);
+        for (VkImageView view : gone.storageViews)
+            vkDestroyImageView(m_device.device, view, nullptr);
         vmaDestroyImage(m_allocator, gone.image, gone.allocation);
         vmaDestroyImage(m_allocator, gone.resolved, gone.resolvedAllocation);
     });

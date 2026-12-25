@@ -46,6 +46,15 @@ PipelineHandle D3D12Device::createPipeline(const PipelineDesc& desc) {
     return handle;
 }
 
+PipelineHandle D3D12Device::createComputePipeline(const ComputePipelineDesc& desc) {
+    const PipelineHandle handle = makeComputePipeline(desc);
+    if (handle && desc.name) {
+        const std::lock_guard lock(m_mutex);
+        setName(m_pipelines.at(handle.id).state.Get(), desc.name);
+    }
+    return handle;
+}
+
 void D3D12Device::writeTimestamp(std::optional<uint32_t> query) {
     if (query && m_queryHeaps[m_frameIndex])
         m_list->EndQuery(m_queryHeaps[m_frameIndex].Get(), D3D12_QUERY_TYPE_TIMESTAMP, *query);

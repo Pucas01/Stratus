@@ -365,6 +365,38 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
     return {id};
 }
 
+PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc) {
+    const std::shared_lock shaders(m_shaderMutex);
+    std::unique_lock lock(m_mutex);
+    const auto found = m_shaders.find(desc.shader.id);
+    if (!m_hasCompute || found == m_shaders.end() ||
+        found->second.stage != ShaderStage::Compute) {
+        logging::error("vk", "a compute pipeline needs a compute shader and a capable adapter");
+        return {};
+    }
+    const Shader& shader = found->second;
+    lock.unlock();
+
+    VkComputePipelineCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    info.stage.module = shader.module;
+    info.stage.pName = shader.entryPoint.c_str();
+    info.layout = m_pipelineLayout;
+
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    if (!check(vkCreateComputePipelines(m_device.device, VK_NULL_HANDLE, 1, &info, nullptr,
+                                        &pipeline),
+               "vkCreateComputePipelines"))
+        return {};
+
+    lock.lock();
+    const uint32_t id = m_nextId++;
+    m_pipelines.emplace(id, Pipeline{pipeline, {}, 0, true});
+    return {id};
+}
+
 void VulkanDevice::destroy(ShaderHandle shader) {
     const std::unique_lock shaders(m_shaderMutex);
     const std::lock_guard lock(m_mutex);

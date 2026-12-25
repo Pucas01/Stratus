@@ -34,11 +34,14 @@ enum BindGroup : uint32_t {
     kBindGroupCount,
 };
 inline constexpr VkShaderStageFlags kConstantStages =
-    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
 bool check(VkResult result, const char* what);
 VkFormat textureFormat(TextureFormat format);
 VkImageAspectFlags depthAspects(VkFormat format);
+void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
+                VkImageLayout to, VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT,
+                uint32_t baseLevel = 0, uint32_t levels = 1);
 
 class VulkanDevice final : public Device, public CommandList {
 public:
@@ -52,6 +55,7 @@ public:
     SamplerHandle createSampler(const SamplerDesc& desc) override;
     ShaderHandle createShader(const ShaderDesc& desc) override;
     PipelineHandle createPipeline(const PipelineDesc& desc) override;
+    PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
     void destroy(BufferHandle buffer) override;
     void destroy(TextureHandle texture) override;
     void destroy(SamplerHandle sampler) override;
@@ -60,6 +64,8 @@ public:
     void destroy(ReadbackHandle readback) override;
 
     bool supportsFormat(TextureFormat format) const override;
+    bool supportsCompute() const override { return m_hasCompute; }
+    bool supportsStorage(TextureFormat format) const override;
     bool supportsWireframe() const override { return m_hasWireframe; }
     bool supportsDepthClamp() const override { return m_hasDepthClamp; }
     uint32_t maxSamples() const override { return std::bit_floor(m_sampleCounts); }
@@ -82,6 +88,8 @@ public:
     void setPipeline(PipelineHandle pipeline) override;
     void setTexture(uint32_t slot, TextureHandle texture) override;
     void setSampler(uint32_t slot, SamplerHandle sampler) override;
+    void setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) override;
+    void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
     void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
     BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
@@ -132,6 +140,7 @@ private:
         VmaAllocation allocation = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkImageView attachmentView = VK_NULL_HANDLE;
+        std::vector<VkImageView> storageViews;
         VkExtent2D extent{};
         bool renderTarget = false;
         bool depth = false;
@@ -153,6 +162,7 @@ private:
         VkPipeline handle = VK_NULL_HANDLE;
         PassLayout layout;
         uint32_t vertexSlots = 0;
+        bool compute = false;
     };
 
     struct Shader {
@@ -166,6 +176,7 @@ private:
     BufferHandle makeBuffer(const BufferDesc& desc);
     TextureHandle makeTexture(const TextureDesc& desc);
     PipelineHandle makePipeline(const PipelineDesc& desc);
+    PipelineHandle makeComputePipeline(const ComputePipelineDesc& desc);
     template <typename Handle> void setName(VkObjectType type, Handle object, const char* name);
     void emitPushGroup(const char* name);
     void emitPopGroup();
@@ -210,7 +221,11 @@ private:
                                 bool staging = false);
     bool canGenerateMipmaps(VkFormat format) const;
     VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
-    void writeSet(uint32_t group, VkDescriptorSet set);
+    void writeSet(uint32_t group, VkDescriptorSet set, bool compute = false);
+    void writeStorageTextures(VkDescriptorSet set);
+    bool bindCompute();
+    bool isStorageBound(uint32_t texture) const;
+    bool createStorageViews(Texture& texture, const VkImageViewCreateInfo& info);
     bool createAllocator();
     bool recreateSwapchain();
     void destroySwapchainViews();
@@ -273,6 +288,12 @@ private:
     PassLayout m_passLayout;
     bool m_hasIndependentBlend = false;
     bool m_hasWireframe = false;
+    bool m_hasCompute = false;
+    bool m_hasStorageFormats = false;
+    uint32_t m_computePipeline = 0;
+    std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorage{};
+    std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorageLevels{};
+    TextureHandle m_defaultStorage;
     bool m_hasDepthClamp = false;
     bool m_pipelineMatchesPass = false;
     uint32_t m_pipeline = 0;

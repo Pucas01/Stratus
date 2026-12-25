@@ -125,8 +125,29 @@ BufferHandle D3D12Device::allocateBuffer(size_t size, BufferUsage usage, bool tr
     const size_t aligned = (size + kUniformOffsetAlignment - 1) / kUniformOffsetAlignment *
                            kUniformOffsetAlignment;
     Buffer buffer;
-    buffer.resource =
-        allocate(D3D12_HEAP_TYPE_UPLOAD, aligned, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (usage == BufferUsage::Storage) {
+        D3D12_HEAP_PROPERTIES heap{};
+        heap.Type = D3D12_HEAP_TYPE_CUSTOM;
+        heap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE;
+        heap.MemoryPoolPreference = D3D12_MEMORY_POOL_L0;
+        D3D12_RESOURCE_DESC info{};
+        info.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        info.Width = aligned;
+        info.Height = 1;
+        info.DepthOrArraySize = 1;
+        info.MipLevels = 1;
+        info.SampleDesc.Count = 1;
+        info.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        info.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        if (!check(m_device->CreateCommittedResource(
+                       &heap, D3D12_HEAP_FLAG_NONE, &info, D3D12_RESOURCE_STATE_COMMON, nullptr,
+                       IID_PPV_ARGS(&buffer.resource)),
+                   "CreateCommittedResource"))
+            return {};
+    } else {
+        buffer.resource =
+            allocate(D3D12_HEAP_TYPE_UPLOAD, aligned, D3D12_RESOURCE_STATE_GENERIC_READ);
+    }
     if (!buffer.resource) return {};
     const D3D12_RANGE none{0, 0};
     void* mapped = nullptr;
@@ -223,6 +244,36 @@ ShaderHandle D3D12Device::createShader(const ShaderDesc& desc) {
     const std::lock_guard lock(m_mutex);
     const uint32_t id = m_nextId++;
     m_shaders.emplace(id, std::move(shader));
+    return {id};
+}
+
+PipelineHandle D3D12Device::makeComputePipeline(const ComputePipelineDesc& desc) {
+    ComPtr<ID3DBlob> code;
+    {
+        const std::lock_guard lock(m_mutex);
+        const auto found = m_shaders.find(desc.shader.id);
+        if (found == m_shaders.end() || found->second.stage != ShaderStage::Compute) {
+            logging::error("d3d12", "a compute pipeline needs a compute shader");
+            return {};
+        }
+        code = found->second.code;
+    }
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC info{};
+    info.pRootSignature = m_computeSignature.Get();
+    info.CS = {code->GetBufferPointer(), code->GetBufferSize()};
+    Pipeline pipeline;
+    pipeline.compute = true;
+    if (!check(m_device->CreateComputePipelineState(&info, IID_PPV_ARGS(&pipeline.state)),
+               "CreateComputePipelineState")) {
+        const std::lock_guard lock(m_mutex);
+        reportMessages();
+        return {};
+    }
+
+    const std::lock_guard lock(m_mutex);
+    const uint32_t id = m_nextId++;
+    m_pipelines.emplace(id, std::move(pipeline));
     return {id};
 }
 
