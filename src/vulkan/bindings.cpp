@@ -28,7 +28,7 @@ uint32_t VulkanDevice::groupSlots(uint32_t group) const {
     return group == kTextureGroup ? m_limits.textureSlots : kGroups[group].slots;
 }
 
-bool VulkanDevice::insideSlots(std::span<const uint32_t> words) const {
+bool VulkanDevice::insideSlots(std::span<const uint32_t> words, bool& tracesRays) const {
     constexpr size_t kHeaderWords = 5;
     constexpr uint32_t kOpDecorate = 71;
     constexpr uint32_t kBinding = 33;
@@ -53,6 +53,11 @@ bool VulkanDevice::insideSlots(std::span<const uint32_t> words) const {
                                  ? kMaxBufferSlots + m_limits.storageTextureSlots
                                  : UINT32_MAX;
         if (binding < end) continue;
+        if (set->second == kBufferGroup && binding == kAccelerationStructureBinding &&
+            m_limits.rayQuery) {
+            tracesRays = true;
+            continue;
+        }
         logging::error("vk", "shader binding (%u, %u) is past the slots this device has", binding,
                        set->second);
         return false;
@@ -69,6 +74,10 @@ bool VulkanDevice::createLayouts() {
             for (uint32_t slot = 0; slot < m_limits.storageTextureSlots; ++slot)
                 bindings.push_back({kMaxBufferSlots + slot, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
                                     VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        if (group == kBufferGroup && m_limits.rayQuery)
+            bindings.push_back({kAccelerationStructureBinding,
+                                VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1,
+                                VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
 
         VkDescriptorSetLayoutCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -107,6 +116,7 @@ bool VulkanDevice::createDefaultResources() {
 
 void VulkanDevice::resetBindings() {
     m_boundTextures.fill(0);
+    m_boundScene = 0;
     m_boundSamplers.fill(0);
     m_boundStorage.fill(0);
     m_boundStorageLevels.fill(0);
@@ -178,16 +188,19 @@ VkDescriptorSet VulkanDevice::allocateSet(VkDescriptorSetLayout layout) {
     while (true) {
         const bool fresh = frame.activePool == frame.descriptorPools.size();
         if (fresh) {
-            std::array<VkDescriptorPoolSize, kBindGroupCount + 1> sizes{};
+            std::array<VkDescriptorPoolSize, kBindGroupCount + 2> sizes{};
             for (uint32_t group = 0; group < kBindGroupCount; ++group)
                 sizes[group] = {kGroups[group].type, groupSlots(group) * kSetsPerPool};
             sizes[kBindGroupCount] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                       std::max(m_limits.storageTextureSlots, 1u) * kSetsPerPool};
 
+            sizes[kBindGroupCount + 1] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                                          kSetsPerPool};
+
             VkDescriptorPoolCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             info.maxSets = kSetsPerPool;
-            info.poolSizeCount = static_cast<uint32_t>(sizes.size());
+            info.poolSizeCount = static_cast<uint32_t>(sizes.size()) - (m_limits.rayQuery ? 0 : 1);
             info.pPoolSizes = sizes.data();
             VkDescriptorPool pool = VK_NULL_HANDLE;
             if (!check(vkCreateDescriptorPool(m_device.device, &info, nullptr, &pool),
@@ -344,7 +357,10 @@ bool VulkanDevice::bindCompute() {
         const VkDescriptorSet set = allocateSet(m_setLayouts[group]);
         if (!set) return false;
         writeSet(group, set, true);
-        if (group == kBufferGroup) writeStorageTextures(set);
+        if (group == kBufferGroup) {
+            writeStorageTextures(set);
+            if (m_limits.rayQuery) writeAccelerationStructure(set);
+        }
         std::array<uint32_t, kMaxUniformSlots> offsets{};
         uint32_t dynamicCount = 0;
         if (group == kUniformGroup) {

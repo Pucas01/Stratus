@@ -498,6 +498,10 @@ void VulkanDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ
         logging::error("vk", "dispatch needs a compute pipeline, outside a render pass");
         return;
     }
+    if (m_pipelines.at(m_computePipeline).tracesRays && !isSceneBuilt()) {
+        logging::error("vk", "dispatch needs an acceleration structure built this frame");
+        return;
+    }
     if (!bindCompute()) return;
 
     std::vector<const Texture*> written;

@@ -131,6 +131,22 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_adapterName = physical.value().name;
     m_hasMemoryBudget =
         physical.value().enable_extension_if_present(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    VkPhysicalDeviceBufferDeviceAddressFeatures addresses{};
+    addresses.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES;
+    addresses.bufferDeviceAddress = VK_TRUE;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR structures{};
+    structures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    structures.accelerationStructure = VK_TRUE;
+    VkPhysicalDeviceRayQueryFeaturesKHR queries{};
+    queries.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    queries.rayQuery = VK_TRUE;
+    const std::vector<const char*> rayExtensions{VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                                                 VK_KHR_RAY_QUERY_EXTENSION_NAME,
+                                                 VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+    const bool rayQuery = physical.value().enable_extensions_if_present(rayExtensions) &&
+                          physical.value().enable_extension_features_if_present(addresses) &&
+                          physical.value().enable_extension_features_if_present(structures) &&
+                          physical.value().enable_extension_features_if_present(queries);
     logging::info("vk", "using %s", m_adapterName.c_str());
 
     auto device = vkb::DeviceBuilder(physical.value()).build();
@@ -169,6 +185,8 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
                                     "storage texture", "vk")
                      : 0;
 
+    m_limits.rayQuery = rayQuery && m_hasCompute;
+
     chooseDepthFormat();
 
     return createAllocator() && createLayouts() && createFrames() && createTimers() &&
@@ -190,6 +208,7 @@ bool VulkanDevice::createAllocator() {
     info.physicalDevice = m_device.physical_device.physical_device;
     info.device = m_device.device;
     info.vulkanApiVersion = VK_API_VERSION_1_3;
+    if (m_limits.rayQuery) info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
     VmaVulkanFunctions functions{};
     functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
     functions.vkGetDeviceProcAddr = vkGetDeviceProcAddr;
@@ -265,6 +284,8 @@ VulkanDevice::~VulkanDevice() {
             vmaDestroyImage(m_allocator, texture.image, texture.allocation);
             vmaDestroyImage(m_allocator, texture.resolved, texture.resolvedAllocation);
         }
+        for (auto& [id, scene] : m_scenes)
+            destroyScene(scene);
         for (auto& [id, sampler] : m_samplers)
             vkDestroySampler(m_device.device, sampler, nullptr);
         vkDestroyPipelineLayout(m_device.device, m_pipelineLayout, nullptr);

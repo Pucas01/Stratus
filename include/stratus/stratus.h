@@ -240,6 +240,8 @@ inline constexpr uint32_t kMaxSamplerSlots = 8;
 inline constexpr uint32_t kMaxBufferSlots = 4;
 /// @brief Most storage texture binding slots. See DeviceLimits::storageTextureSlots.
 inline constexpr uint32_t kMaxStorageTextureSlots = 12;
+/// @brief Set 2 binding of the shader's acceleration structure.
+inline constexpr uint32_t kAccelerationStructureBinding = 16;
 /// @brief Uniform buffer binding slots.
 inline constexpr uint32_t kMaxUniformSlots = 8;
 /// @brief Upper bound on the size of one uniform block. An adapter may allow less.
@@ -273,6 +275,12 @@ struct BufferHandle {
 
 /// @brief Handle to a texture. An id of 0 is invalid.
 struct TextureHandle {
+    uint32_t id = 0;
+    explicit operator bool() const { return id != 0; }
+};
+
+/// @brief Handle to an acceleration structure. An id of 0 is invalid.
+struct AccelerationStructureHandle {
     uint32_t id = 0;
     explicit operator bool() const { return id != 0; }
 };
@@ -604,6 +612,12 @@ public:
     ///
     /// For R32Uint the red channel is taken as a whole number.
     virtual bool clearTexture(TextureHandle texture, Color value = {0.0f, 0.0f, 0.0f, 0.0f});
+    /// @brief Sets this frame's triangles, 9 floats each. Once per frame, outside a pass.
+    virtual bool buildAccelerationStructure(AccelerationStructureHandle structure,
+                                            std::span<const float> positions,
+                                            uint32_t opaqueTriangles = UINT32_MAX);
+    /// @brief Binds a structure built this frame for ray queries.
+    virtual void setAccelerationStructure(AccelerationStructureHandle structure);
     /// @brief Copies one texture into another or into the window. Call outside a render pass.
     ///
     /// Depth is copied whole, between textures of one format and size.
@@ -642,6 +656,8 @@ struct DeviceLimits {
     uint32_t textureSlots = 0;
     /// Storage texture slots this device has. 0 without compute shaders.
     uint32_t storageTextureSlots = 0;
+    /// Compute shaders can trace rays. Vulkan only for now :).
+    bool rayQuery = false;
 };
 
 /// @brief GPU time of one frame or debug group.
@@ -691,6 +707,9 @@ public:
     /// @name Destruction
     /// Resources are released once the GPU is done with them.
     /// @{
+    /// @brief Makes room for up to maxTriangles. Needs DeviceLimits::rayQuery.
+    virtual AccelerationStructureHandle createAccelerationStructure(uint32_t maxTriangles);
+    virtual void destroy(AccelerationStructureHandle structure);
     virtual void destroy(BufferHandle buffer) = 0;
     virtual void destroy(TextureHandle texture) = 0;
     virtual void destroy(SamplerHandle sampler) = 0;

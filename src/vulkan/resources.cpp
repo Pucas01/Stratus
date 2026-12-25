@@ -171,14 +171,15 @@ ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
     }
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
     std::memcpy(words.data(), desc.code.data(), desc.code.size());
-    if (!insideSlots(words)) return {};
+    bool tracesRays = false;
+    if (!insideSlots(words, tracesRays)) return {};
 
     VkShaderModuleCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     info.codeSize = desc.code.size();
     info.pCode = words.data();
 
-    Shader shader{VK_NULL_HANDLE, desc.stage, desc.entryPoint};
+    Shader shader{VK_NULL_HANDLE, desc.stage, desc.entryPoint, tracesRays};
     if (!check(vkCreateShaderModule(m_device.device, &info, nullptr, &shader.module),
                "vkCreateShaderModule"))
         return {};
@@ -393,7 +394,7 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
 
     lock.lock();
     const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, Pipeline{pipeline, {}, 0, true});
+    m_pipelines.emplace(id, Pipeline{pipeline, {}, 0, true, shader.tracesRays});
     return {id};
 }
 

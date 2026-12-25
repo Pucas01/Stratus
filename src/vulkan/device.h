@@ -37,6 +37,8 @@ inline constexpr VkShaderStageFlags kConstantStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
 bool check(VkResult result, const char* what);
+
+static_assert(kAccelerationStructureBinding == kMaxBufferSlots + kMaxStorageTextureSlots);
 VkFormat textureFormat(TextureFormat format);
 VkImageAspectFlags depthAspects(VkFormat format);
 void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
@@ -101,6 +103,12 @@ public:
                        std::span<const std::byte> data) override;
     bool generateMipmaps(TextureHandle texture) override;
     bool clearTexture(TextureHandle texture, Color value) override;
+    AccelerationStructureHandle createAccelerationStructure(uint32_t maxTriangles) override;
+    void destroy(AccelerationStructureHandle structure) override;
+    bool buildAccelerationStructure(AccelerationStructureHandle structure,
+                                    std::span<const float> positions,
+                                    uint32_t opaqueTriangles) override;
+    void setAccelerationStructure(AccelerationStructureHandle structure) override;
     bool blit(const BlitDesc& desc) override;
     ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
     ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
@@ -125,6 +133,29 @@ private:
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         std::vector<VkDescriptorPool> descriptorPools;
         size_t activePool = 0;
+    };
+
+    struct RayBuffer {
+        VkBuffer handle = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        VkDeviceAddress address = 0;
+        std::byte* mapped = nullptr;
+    };
+
+    struct SceneFrame {
+        RayBuffer vertices;
+        RayBuffer instances;
+        RayBuffer bottomStorage;
+        RayBuffer topStorage;
+        RayBuffer scratch;
+        VkAccelerationStructureKHR bottom = VK_NULL_HANDLE;
+        VkAccelerationStructureKHR top = VK_NULL_HANDLE;
+        uint64_t builtFrame = 0;
+    };
+
+    struct Scene {
+        std::array<SceneFrame, kFramesInFlight> frames;
+        uint32_t maxTriangles = 0;
     };
 
     struct Buffer {
@@ -164,12 +195,14 @@ private:
         PassLayout layout;
         uint32_t vertexSlots = 0;
         bool compute = false;
+        bool tracesRays = false;
     };
 
     struct Shader {
         VkShaderModule module = VK_NULL_HANDLE;
         ShaderStage stage = ShaderStage::Vertex;
         std::string entryPoint;
+        bool tracesRays = false;
     };
 
     VulkanDevice() = default;
@@ -224,6 +257,11 @@ private:
     VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
     void writeSet(uint32_t group, VkDescriptorSet set, bool compute = false);
     void writeStorageTextures(VkDescriptorSet set);
+    bool createRayBuffer(RayBuffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage,
+                         bool mapped);
+    void destroyScene(Scene& scene);
+    void writeAccelerationStructure(VkDescriptorSet set);
+    bool isSceneBuilt() const;
     bool bindCompute();
     bool isStorageBound(uint32_t texture) const;
     bool createStorageViews(Texture& texture, const VkImageViewCreateInfo& info);
@@ -292,7 +330,7 @@ private:
     bool m_hasCompute = false;
     bool m_hasStorageFormats = false;
     uint32_t groupSlots(uint32_t group) const;
-    bool insideSlots(std::span<const uint32_t> words) const;
+    bool insideSlots(std::span<const uint32_t> words, bool& tracesRays) const;
     uint32_t m_computePipeline = 0;
     std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorage{};
     std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorageLevels{};
@@ -328,6 +366,8 @@ private:
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
     BufferHandle m_defaultUniform;
+    std::unordered_map<uint32_t, Scene> m_scenes;
+    uint32_t m_boundScene = 0;
     std::unordered_map<uint32_t, Texture> m_textures;
     std::unordered_map<uint32_t, VkSampler> m_samplers;
     std::unordered_map<uint32_t, Buffer> m_buffers;

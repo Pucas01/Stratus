@@ -23,6 +23,23 @@ void CommandList::setStorageTexture(uint32_t, TextureHandle, uint32_t) {
     logging::error("device", "this backend has no storage textures");
 }
 
+bool CommandList::buildAccelerationStructure(AccelerationStructureHandle, std::span<const float>,
+                                             uint32_t) {
+    logging::error("device", "this backend has no ray tracing");
+    return false;
+}
+
+void CommandList::setAccelerationStructure(AccelerationStructureHandle) {
+    logging::error("device", "this backend has no ray tracing");
+}
+
+AccelerationStructureHandle Device::createAccelerationStructure(uint32_t) {
+    logging::error("device", "this backend has no ray tracing");
+    return {};
+}
+
+void Device::destroy(AccelerationStructureHandle) {}
+
 bool CommandList::clearTexture(TextureHandle, Color) {
     logging::error("device", "this backend has no storage textures");
     return false;

@@ -126,6 +126,7 @@ else()
         src/vulkan/commands.cpp
         src/vulkan/debug.cpp
         src/vulkan/device.cpp
+        src/vulkan/raytracing.cpp
         src/vulkan/resources.cpp
         src/vulkan/swapchain.cpp
         src/vulkan/textures.cpp)
@@ -296,6 +297,14 @@ if(STRATUS_BUILD_EXAMPLES)
     stratus_add_shader(texture_test tests/compute.hlsl cs_6_0 csSlots test_compute.slots.spv)
     stratus_add_shader(texture_test tests/compute.hlsl vs_6_0 vsMain test_compute.vert.spv)
     stratus_add_shader(texture_test tests/compute.hlsl ps_6_0 psMain test_compute.frag.spv)
+
+    if(NOT APPLE)
+        add_executable(raytracing_test tests/raytracing_test.cpp)
+        target_link_libraries(raytracing_test PRIVATE stratus_example)
+        stratus_add_shader(raytracing_test tests/rays.hlsl cs_6_5 csMain test_rays.comp.spv)
+        add_test(NAME raytracing.vulkan COMMAND raytracing_test)
+        set_tests_properties(raytracing.vulkan PROPERTIES SKIP_RETURN_CODE 77)
+    endif()
 
     if(STRATUS_SLANG)
         add_executable(compiler_test tests/compiler_test.cpp)
