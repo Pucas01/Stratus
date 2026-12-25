@@ -3,6 +3,7 @@
 #include "d3d12/descriptors.h"
 #include "debug_groups.h"
 #include "gpu_timer.h"
+#include "handle_table.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
 #include "transient_pool.h"
@@ -15,7 +16,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <unordered_map>
 #include <vector>
 
 namespace stratus::d3d12 {
@@ -299,13 +299,12 @@ private:
     UINT m_swapFlags = 0;
     bool m_vsync = true;
 
-    uint32_t m_nextId = 1;
-    std::unordered_map<uint32_t, Buffer> m_buffers;
-    std::unordered_map<uint32_t, Texture> m_textures;
-    std::unordered_map<uint32_t, D3D12_CPU_DESCRIPTOR_HANDLE> m_samplers;
-    std::unordered_map<uint32_t, Shader> m_shaders;
-    std::unordered_map<uint32_t, Pipeline> m_pipelines;
-    std::unordered_map<uint32_t, Readback> m_readbacks;
+    HandleTable<Buffer> m_buffers;
+    HandleTable<Texture> m_textures;
+    HandleTable<D3D12_CPU_DESCRIPTOR_HANDLE> m_samplers;
+    HandleTable<Shader> m_shaders;
+    HandleTable<Pipeline> m_pipelines;
+    HandleTable<Readback> m_readbacks;
     std::vector<std::pair<uint64_t, ComPtr<IUnknown>>> m_garbage;
     std::vector<Submission> m_submissions;
     std::array<Frame, kFramesInFlight> m_frames;

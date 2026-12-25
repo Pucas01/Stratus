@@ -2,6 +2,7 @@
 
 #include "debug_groups.h"
 #include "gpu_timer.h"
+#include "handle_table.h"
 #include "opengl/functions.h"
 #include "opengl/translate.h"
 #include "platform/gl_context.h"
@@ -18,7 +19,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 namespace stratus::opengl {
@@ -289,7 +289,7 @@ private:
     SamplerHandle m_nearestSampler;
     uint32_t m_frameIndex = 0;
     uint64_t m_frameSerial = 0;
-    std::unordered_map<uint32_t, Readback> m_readbacks;
+    HandleTable<Readback> m_readbacks;
     std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<VertexBinding, kMaxVertexBuffers> m_vertexBindings{};
     VertexBinding m_indexBinding;
@@ -317,12 +317,11 @@ private:
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
     BufferHandle m_defaultUniform;
-    std::unordered_map<uint32_t, Texture> m_textures;
-    std::unordered_map<uint32_t, GLuint> m_samplers;
-    std::unordered_map<uint32_t, Buffer> m_buffers;
-    std::unordered_map<uint32_t, Shader> m_shaders;
-    std::unordered_map<uint32_t, Pipeline> m_pipelines;
-    uint32_t m_nextId = 1;
+    HandleTable<Texture> m_textures;
+    HandleTable<GLuint> m_samplers;
+    HandleTable<Buffer> m_buffers;
+    HandleTable<Shader> m_shaders;
+    HandleTable<Pipeline> m_pipelines;
     Applied m_applied;
 };
 

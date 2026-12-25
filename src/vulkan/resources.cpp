@@ -97,9 +97,7 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
         return {};
     buffer.mapped = static_cast<std::byte*>(allocated.pMappedData);
 
-    const uint32_t id = m_nextId++;
-    m_buffers.emplace(id, buffer);
-    return {id};
+    return {m_buffers.insert(std::move(buffer))};
 }
 
 BufferHandle VulkanDevice::makeBuffer(const BufferDesc& desc) {
@@ -111,7 +109,8 @@ BufferHandle VulkanDevice::makeBuffer(const BufferDesc& desc) {
     const BufferHandle handle = allocateBuffer(desc.data.size(), desc.usage, false);
     if (!handle) return {};
     if (!check(vmaCopyMemoryToAllocation(m_allocator, desc.data.data(),
-                                         m_buffers.at(handle.id).allocation, 0, desc.data.size()),
+                                         m_buffers.find(handle.id)->allocation, 0,
+                                         desc.data.size()),
                "vmaCopyMemoryToAllocation")) {
         destroy(handle);
         return {};
@@ -122,15 +121,15 @@ BufferHandle VulkanDevice::makeBuffer(const BufferDesc& desc) {
 bool VulkanDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
                                 std::span<const std::byte> data) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient || data.empty() ||
-        offset > found->second.size || data.size() > found->second.size - offset) {
+    const auto* found = m_buffers.find(buffer.id);
+    if (!found || found->transient || data.empty() || offset > found->size ||
+        data.size() > found->size - offset) {
         logging::error("vk", "buffer update is out of range");
         return false;
     }
-    return check(vmaCopyMemoryToAllocation(m_allocator, data.data(), found->second.allocation,
-                                           offset, data.size()),
-                 "vmaCopyMemoryToAllocation");
+    return check(
+        vmaCopyMemoryToAllocation(m_allocator, data.data(), found->allocation, offset, data.size()),
+        "vmaCopyMemoryToAllocation");
 }
 
 BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
@@ -145,7 +144,7 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
             return allocateBuffer(capacity + padding, usage, true);
         });
     if (!slice) return {};
-    const Buffer& buffer = m_buffers.at(slice.buffer.id);
+    const Buffer& buffer = *m_buffers.find(slice.buffer.id);
     std::memcpy(buffer.mapped + slice.offset, data.data(), data.size());
     if (!check(vmaFlushAllocation(m_allocator, buffer.allocation, slice.offset, data.size()),
                "vmaFlushAllocation"))
@@ -155,12 +154,10 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
 
 void VulkanDevice::destroy(BufferHandle buffer) {
     const std::lock_guard lock(m_mutex);
-    auto found = m_buffers.find(buffer.id);
-    if (found == m_buffers.end() || found->second.transient) return;
-    retire([this, gone = found->second] {
-        vmaDestroyBuffer(m_allocator, gone.handle, gone.allocation);
-    });
-    m_buffers.erase(found);
+    const auto* found = m_buffers.find(buffer.id);
+    if (!found || found->transient) return;
+    retire([this, gone = *found] { vmaDestroyBuffer(m_allocator, gone.handle, gone.allocation); });
+    m_buffers.erase(buffer.id);
 }
 
 ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
@@ -184,19 +181,16 @@ ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
                "vkCreateShaderModule"))
         return {};
 
-    const uint32_t id = m_nextId++;
-    m_shaders.emplace(id, std::move(shader));
-    return {id};
+    return {m_shaders.insert(std::move(shader))};
 }
 
 PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
     const std::shared_lock shaders(m_shaderMutex);
     std::unique_lock lock(m_mutex);
-    auto vertex = m_shaders.find(desc.vertex.id);
-    auto fragment = m_shaders.find(desc.fragment.id);
-    if (vertex == m_shaders.end() || fragment == m_shaders.end() ||
-        vertex->second.stage != ShaderStage::Vertex ||
-        fragment->second.stage != ShaderStage::Fragment) {
+    const auto* vertex = m_shaders.find(desc.vertex.id);
+    const auto* fragment = m_shaders.find(desc.fragment.id);
+    if (!vertex || !fragment || vertex->stage != ShaderStage::Vertex ||
+        fragment->stage != ShaderStage::Fragment) {
         logging::error("vk", "pipeline needs a vertex and a fragment shader");
         return {};
     }
@@ -206,8 +200,8 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
         return {};
     }
 
-    const Shader& vertexShader = vertex->second;
-    const Shader& fragmentShader = fragment->second;
+    const Shader& vertexShader = *vertex;
+    const Shader& fragmentShader = *fragment;
 
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -362,20 +356,18 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
         return {};
 
     lock.lock();
-    const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, Pipeline{pipeline, layout, vertexSlots(desc)});
-    return {id};
+    return {m_pipelines.insert(Pipeline{pipeline, layout, vertexSlots(desc)})};
 }
 
 PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc) {
     const std::shared_lock shaders(m_shaderMutex);
     std::unique_lock lock(m_mutex);
-    const auto found = m_shaders.find(desc.shader.id);
-    if (!m_hasCompute || found == m_shaders.end() || found->second.stage != ShaderStage::Compute) {
+    const auto* found = m_shaders.find(desc.shader.id);
+    if (!m_hasCompute || !found || found->stage != ShaderStage::Compute) {
         logging::error("vk", "a compute pipeline needs a compute shader and a capable adapter");
         return {};
     }
-    const Shader& shader = found->second;
+    const Shader& shader = *found;
     lock.unlock();
 
     VkComputePipelineCreateInfo info{};
@@ -393,27 +385,24 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
         return {};
 
     lock.lock();
-    const uint32_t id = m_nextId++;
-    m_pipelines.emplace(id, Pipeline{pipeline, {}, 0, true, shader.tracesRays});
-    return {id};
+    return {m_pipelines.insert(Pipeline{pipeline, {}, 0, true, shader.tracesRays})};
 }
 
 void VulkanDevice::destroy(ShaderHandle shader) {
     const std::unique_lock shaders(m_shaderMutex);
     const std::lock_guard lock(m_mutex);
-    auto found = m_shaders.find(shader.id);
-    if (found == m_shaders.end()) return;
-    vkDestroyShaderModule(m_device.device, found->second.module, nullptr);
-    m_shaders.erase(found);
+    const auto* found = m_shaders.find(shader.id);
+    if (!found) return;
+    vkDestroyShaderModule(m_device.device, found->module, nullptr);
+    m_shaders.erase(shader.id);
 }
 
 void VulkanDevice::destroy(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
-    auto found = m_pipelines.find(pipeline.id);
-    if (found == m_pipelines.end()) return;
-    retire(
-        [this, gone = found->second.handle] { vkDestroyPipeline(m_device.device, gone, nullptr); });
-    m_pipelines.erase(found);
+    const auto* found = m_pipelines.find(pipeline.id);
+    if (!found) return;
+    retire([this, gone = found->handle] { vkDestroyPipeline(m_device.device, gone, nullptr); });
+    m_pipelines.erase(pipeline.id);
 }
 
 } // namespace stratus::vulkan

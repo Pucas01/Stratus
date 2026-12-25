@@ -55,6 +55,23 @@ bool isFilterable(TextureFormat format) {
            format != TextureFormat::RGBA32F && format != TextureFormat::R32Uint;
 }
 
+bool isStorageFormat(TextureFormat format) {
+    switch (format) {
+        case TextureFormat::RGBA8:
+        case TextureFormat::RGBA16F:
+        case TextureFormat::R32F:
+        case TextureFormat::R8:
+        case TextureFormat::RG8:
+        case TextureFormat::R16F:
+        case TextureFormat::RG16F:
+        case TextureFormat::R32Uint:
+        case TextureFormat::RG32F:
+        case TextureFormat::RGBA32F:
+        case TextureFormat::R16Snorm: return true;
+        default: return false;
+    }
+}
+
 bool mipmappable(TextureFormat format) {
     return isFilterable(format) && format != TextureFormat::R16Snorm;
 }

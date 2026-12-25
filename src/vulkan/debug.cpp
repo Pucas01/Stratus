@@ -18,7 +18,8 @@ BufferHandle VulkanDevice::createBuffer(const BufferDesc& desc) {
     const BufferHandle handle = makeBuffer(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(VK_OBJECT_TYPE_BUFFER, m_buffers.at(handle.id).handle, desc.name);
+        if (const Buffer* buffer = m_buffers.find(handle.id))
+            setName(VK_OBJECT_TYPE_BUFFER, buffer->handle, desc.name);
     }
     return handle;
 }
@@ -27,9 +28,10 @@ TextureHandle VulkanDevice::createTexture(const TextureDesc& desc) {
     const TextureHandle handle = makeTexture(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        const Texture& texture = m_textures.at(handle.id);
-        setName(VK_OBJECT_TYPE_IMAGE, texture.image, desc.name);
-        setName(VK_OBJECT_TYPE_IMAGE_VIEW, texture.view, desc.name);
+        if (const Texture* texture = m_textures.find(handle.id)) {
+            setName(VK_OBJECT_TYPE_IMAGE, texture->image, desc.name);
+            setName(VK_OBJECT_TYPE_IMAGE_VIEW, texture->view, desc.name);
+        }
     }
     return handle;
 }
@@ -38,7 +40,8 @@ PipelineHandle VulkanDevice::createPipeline(const PipelineDesc& desc) {
     const PipelineHandle handle = makePipeline(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(VK_OBJECT_TYPE_PIPELINE, m_pipelines.at(handle.id).handle, desc.name);
+        if (const Pipeline* pipeline = m_pipelines.find(handle.id))
+            setName(VK_OBJECT_TYPE_PIPELINE, pipeline->handle, desc.name);
     }
     return handle;
 }
@@ -47,7 +50,8 @@ PipelineHandle VulkanDevice::createComputePipeline(const ComputePipelineDesc& de
     const PipelineHandle handle = makeComputePipeline(desc);
     if (handle && desc.name) {
         const std::lock_guard lock(m_mutex);
-        setName(VK_OBJECT_TYPE_PIPELINE, m_pipelines.at(handle.id).handle, desc.name);
+        if (const Pipeline* pipeline = m_pipelines.find(handle.id))
+            setName(VK_OBJECT_TYPE_PIPELINE, pipeline->handle, desc.name);
     }
     return handle;
 }
@@ -130,11 +134,11 @@ void VulkanDevice::popGroup() {
 MemoryStats VulkanDevice::memoryStats() {
     const std::lock_guard lock(m_mutex);
     MemoryStats stats;
-    for (const auto& [id, buffer] : m_buffers)
-        stats.bufferBytes += buffer.size;
-    for (const auto& [id, texture] : m_textures)
+    m_buffers.forEach([&](const Buffer& buffer) { stats.bufferBytes += buffer.size; });
+    m_textures.forEach([&](const Texture& texture) {
         stats.textureBytes +=
             textureDataBytes(texture.shape, texture.shape.levels) * texture.shape.samples;
+    });
     if (m_allocator) {
         const VkPhysicalDeviceMemoryProperties* memory = nullptr;
         vmaGetMemoryProperties(m_allocator, &memory);

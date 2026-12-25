@@ -33,6 +33,7 @@ struct PassLayout {
 
 bool isDepth(TextureFormat format);
 bool isFilterable(TextureFormat format);
+bool isStorageFormat(TextureFormat format);
 bool mipmappable(TextureFormat format);
 uint32_t clearWord(float value);
 uint32_t resolveSlots(uint32_t wanted, uint32_t maximum, uint32_t supported, const char* kind,

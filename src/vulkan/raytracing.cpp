@@ -167,17 +167,15 @@ AccelerationStructureHandle VulkanDevice::createAccelerationStructure(uint32_t m
         }
     }
 
-    const uint32_t id = m_nextId++;
-    m_scenes.emplace(id, scene);
-    return {id};
+    return {m_scenes.insert(std::move(scene))};
 }
 
 void VulkanDevice::destroy(AccelerationStructureHandle handle) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_scenes.find(handle.id);
-    if (found == m_scenes.end()) return;
-    retire([this, scene = found->second]() mutable { destroyScene(scene); });
-    m_scenes.erase(found);
+    const auto* found = m_scenes.find(handle.id);
+    if (!found) return;
+    retire([this, scene = *found]() mutable { destroyScene(scene); });
+    m_scenes.erase(handle.id);
     if (m_boundScene == handle.id) m_boundScene = 0;
 }
 
@@ -185,16 +183,16 @@ bool VulkanDevice::buildAccelerationStructure(AccelerationStructureHandle handle
                                               std::span<const float> positions,
                                               uint32_t opaqueTriangles) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_scenes.find(handle.id);
+    auto* found = m_scenes.find(handle.id);
     const size_t triangles = positions.size() / 9;
-    if (!m_recording || m_inPass || found == m_scenes.end() || positions.size() % 9 != 0 ||
-        triangles > found->second.maxTriangles) {
+    if (!m_recording || m_inPass || !found || positions.size() % 9 != 0 ||
+        triangles > found->maxTriangles) {
         logging::error("vk", "acceleration structure build needs a frame, outside a render pass, "
                              "and whole triangles that fit");
         return false;
     }
 
-    SceneFrame& frame = found->second.frames[m_frameIndex];
+    SceneFrame& frame = found->frames[m_frameIndex];
     if (frame.builtFrame == m_frameSerial) {
         logging::error("vk", "an acceleration structure can only be built once per frame");
         return false;
@@ -229,7 +227,7 @@ bool VulkanDevice::buildAccelerationStructure(AccelerationStructureHandle handle
 
     const uint32_t total = static_cast<uint32_t>(triangles);
     const uint32_t opaque = std::min(opaqueTriangles, total);
-    const uint32_t maxTriangles = found->second.maxTriangles;
+    const uint32_t maxTriangles = found->maxTriangles;
     std::array geometries{triangleGeometry(frame.vertices.address, maxTriangles),
                           triangleGeometry(frame.vertices.address, maxTriangles)};
     geometries[1].flags = 0;
@@ -257,19 +255,18 @@ void VulkanDevice::setAccelerationStructure(AccelerationStructureHandle handle) 
 }
 
 bool VulkanDevice::isSceneBuilt() const {
-    const auto found = m_scenes.find(m_boundScene);
-    return found != m_scenes.end() &&
-           found->second.frames[m_frameIndex].builtFrame == m_frameSerial;
+    const auto* found = m_scenes.find(m_boundScene);
+    return found && found->frames[m_frameIndex].builtFrame == m_frameSerial;
 }
 
 void VulkanDevice::writeAccelerationStructure(VkDescriptorSet set) {
     if (!isSceneBuilt()) return;
-    const auto found = m_scenes.find(m_boundScene);
+    const auto* found = m_scenes.find(m_boundScene);
 
     VkWriteDescriptorSetAccelerationStructureKHR structure{};
     structure.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
     structure.accelerationStructureCount = 1;
-    structure.pAccelerationStructures = &found->second.frames[m_frameIndex].top;
+    structure.pAccelerationStructures = &found->frames[m_frameIndex].top;
 
     VkWriteDescriptorSet write{};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;

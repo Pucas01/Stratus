@@ -71,7 +71,7 @@ bool OpenGLDevice::createDepthReadProgram() {
 void OpenGLDevice::dispatchDepthRead(const Texture& texture, std::span<const Rect> areas) {
     m_gl.ActiveTexture(GL_TEXTURE0);
     m_gl.BindTexture(GL_TEXTURE_2D, texture.name);
-    m_gl.BindSampler(0, m_samplers.at(m_nearestSampler.id));
+    m_gl.BindSampler(0, *m_samplers.find(m_nearestSampler.id));
     m_gl.UseProgram(m_depthReadProgram);
     uint32_t first = 0;
     for (const Rect& area : areas) {

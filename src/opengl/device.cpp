@@ -120,21 +120,16 @@ OpenGLDevice::~OpenGLDevice() {
         m_gl.DeleteSync(fence);
     for (const GLuint framebuffer : m_deadFramebuffers)
         m_gl.DeleteFramebuffers(1, &framebuffer);
-    for (auto& [id, pipeline] : m_pipelines)
-        m_gl.DeleteProgram(pipeline.program);
-    for (auto& [id, shader] : m_shaders)
-        m_gl.DeleteShader(shader.name);
-    for (auto& [id, buffer] : m_buffers)
-        m_gl.DeleteBuffers(1, &buffer.name);
-    for (auto& [id, texture] : m_textures) {
+    m_pipelines.forEach([this](const Pipeline& pipeline) { m_gl.DeleteProgram(pipeline.program); });
+    m_shaders.forEach([this](const Shader& shader) { m_gl.DeleteShader(shader.name); });
+    m_buffers.forEach([this](const Buffer& buffer) { m_gl.DeleteBuffers(1, &buffer.name); });
+    m_textures.forEach([this](const Texture& texture) {
         m_gl.DeleteFramebuffers(1, &texture.framebuffer);
         m_gl.DeleteTextures(1, &texture.name);
         m_gl.DeleteTextures(1, &texture.resolved);
-    }
-    for (auto& [id, sampler] : m_samplers)
-        m_gl.DeleteSamplers(1, &sampler);
-    for (auto& [id, readback] : m_readbacks)
-        deleteReadback(readback);
+    });
+    m_samplers.forEach([this](const GLuint sampler) { m_gl.DeleteSamplers(1, &sampler); });
+    m_readbacks.forEach([this](const Readback& readback) { deleteReadback(readback); });
     for (const GLsync fence : m_frameFences)
         if (fence) m_gl.DeleteSync(fence);
     if (m_depthReadProgram) m_gl.DeleteProgram(m_depthReadProgram);
@@ -194,8 +189,7 @@ void OpenGLDevice::applyPending() {
 
     if (!m_inPass) {
         for (const uint32_t id : m_pendingFramebuffers) {
-            const auto found = m_textures.find(id);
-            if (found != m_textures.end()) attachFramebuffer(found->second);
+            if (Texture* found = m_textures.find(id)) attachFramebuffer(*found);
         }
         m_pendingFramebuffers.clear();
         for (const GLuint framebuffer : m_deadFramebuffers)

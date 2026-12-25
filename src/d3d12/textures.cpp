@@ -132,20 +132,7 @@ bool D3D12Device::supportsFormat(TextureFormat format) const {
 }
 
 bool D3D12Device::supportsStorage(TextureFormat format) const {
-    switch (format) {
-        case TextureFormat::RGBA8:
-        case TextureFormat::RGBA16F:
-        case TextureFormat::R32F:
-        case TextureFormat::R8:
-        case TextureFormat::RG8:
-        case TextureFormat::R16F:
-        case TextureFormat::RG16F:
-        case TextureFormat::R32Uint:
-        case TextureFormat::RG32F:
-        case TextureFormat::RGBA32F:
-        case TextureFormat::R16Snorm: break;
-        default: return false;
-    }
+    if (!isStorageFormat(format)) return false;
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
     support.Format = viewFormat(format);
     if (FAILED(
@@ -371,9 +358,7 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
         return {};
     }
 
-    const uint32_t id = m_nextId++;
-    m_textures.emplace(id, std::move(texture));
-    return {id};
+    return {m_textures.insert(std::move(texture))};
 }
 
 BufferSlice D3D12Device::reserveStaging(size_t size, size_t& offset) {
@@ -387,12 +372,12 @@ BufferSlice D3D12Device::reserveStaging(size_t size, size_t& offset) {
 bool D3D12Device::updateTexture(TextureHandle texture, const TextureRegion& region,
                                 std::span<const std::byte> data) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found) {
         logging::error("d3d12", "textures are updated inside a frame, outside a render pass");
         return false;
     }
-    const Texture& target = found->second;
+    const Texture& target = *found;
     if (!validRegion(target.shape, region, data.size(), "d3d12")) return false;
 
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed =
@@ -402,7 +387,7 @@ bool D3D12Device::updateTexture(TextureHandle texture, const TextureRegion& regi
     size_t offset = 0;
     const BufferSlice slice = reserveStaging(size_t{placed.Footprint.RowPitch} * rows, offset);
     if (!slice) return false;
-    const Buffer& staging = m_buffers.at(slice.buffer.id);
+    const Buffer& staging = *m_buffers.find(slice.buffer.id);
     placed.Offset = offset;
     writeRows(staging.mapped + offset, placed.Footprint.RowPitch, data.data(), rowBytes, rows);
 
@@ -518,18 +503,18 @@ bool D3D12Device::recordMipmaps(ID3D12GraphicsCommandList* list, GpuDescriptors&
 
 bool D3D12Device::generateMipmaps(TextureHandle texture) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end()) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found) {
         logging::error("d3d12", "mipmaps are generated inside a frame, outside a pass");
         return false;
     }
-    const TextureShape& shape = found->second.shape;
-    if (shape.levels < 2 || found->second.depth || isCompressed(shape.format) ||
+    const TextureShape& shape = found->shape;
+    if (shape.levels < 2 || found->depth || isCompressed(shape.format) ||
         !mipmappable(shape.format)) {
         logging::error("d3d12", "mipmaps cannot be generated for this texture");
         return false;
     }
-    return recordMipmaps(m_list.Get(), m_frames[m_frameIndex].views, found->second);
+    return recordMipmaps(m_list.Get(), m_frames[m_frameIndex].views, *found);
 }
 
 ID3D12Resource* D3D12Device::resolveSamples(Texture& texture) {
@@ -562,27 +547,26 @@ ID3D12Resource* D3D12Device::resolveSamples(Texture& texture) {
 
 bool D3D12Device::blit(const BlitDesc& desc) {
     const std::lock_guard lock(m_mutex);
-    const auto source = m_textures.find(desc.source.id);
-    const auto target = m_textures.find(desc.target.id);
+    Texture* source = m_textures.find(desc.source.id);
+    const Texture* target = m_textures.find(desc.target.id);
     const bool window = !desc.target;
-    if (!m_recording || m_inPass || source == m_textures.end() ||
+    if (!m_recording || m_inPass || !source ||
         (window ? m_headless
-                : target == m_textures.end() || !target->second.renderTarget ||
-                      desc.target.id == desc.source.id)) {
+                : !target || !target->renderTarget || desc.target.id == desc.source.id)) {
         logging::error("d3d12",
                        "a blit copies a texture into another render target, outside a pass");
         return false;
     }
     const TextureShape windowShape{TextureFormat::RGBA8, m_swapWidth, m_swapHeight};
-    Texture& input = source->second;
-    const TextureShape& outputShape = window ? windowShape : target->second.shape;
+    Texture& input = *source;
+    const TextureShape& outputShape = window ? windowShape : target->shape;
     Rect from;
     Rect to;
     if (!resolveBlit(desc, input.shape, outputShape, "d3d12", from, to)) return false;
 
     if (input.depth) {
         ID3D12Resource* reads = input.resource.Get();
-        ID3D12Resource* writes = target->second.resource.Get();
+        ID3D12Resource* writes = target->resource.Get();
         transition(m_list.Get(), reads, kSampled, D3D12_RESOURCE_STATE_COPY_SOURCE);
         transition(m_list.Get(), writes, kSampled, D3D12_RESOURCE_STATE_COPY_DEST);
         m_list->CopyResource(writes, reads);
@@ -613,10 +597,10 @@ bool D3D12Device::blit(const BlitDesc& desc) {
         return drawBlit(m_list.Get(), m_frames[m_frameIndex].views, sample,
                         m_backViews[m_backIndex], kWindowFormat, to, area, linear);
 
-    ID3D12Resource* output = target->second.resource.Get();
+    ID3D12Resource* output = target->resource.Get();
     transition(m_list.Get(), output, kSampled, D3D12_RESOURCE_STATE_RENDER_TARGET, 0);
     const bool drawn =
-        drawBlit(m_list.Get(), m_frames[m_frameIndex].views, sample, target->second.rtv,
+        drawBlit(m_list.Get(), m_frames[m_frameIndex].views, sample, target->rtv,
                  viewFormat(outputShape.format), to, area, linear);
     transition(m_list.Get(), output, D3D12_RESOURCE_STATE_RENDER_TARGET, kSampled, 0);
     return drawn;
@@ -689,14 +673,14 @@ bool copyOut(const Readback& readback, std::span<std::byte> pixels) {
 
 bool D3D12Device::readTexture(TextureHandle texture, std::span<std::byte> pixels) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_textures.find(texture.id);
-    if (m_recording || found == m_textures.end() || !found->second.renderTarget) {
+    const Texture* found = m_textures.find(texture.id);
+    if (m_recording || !found || !found->renderTarget) {
         logging::error("d3d12", "only render targets can be read, outside a frame");
         return false;
     }
     std::vector<Rect> areas;
     size_t expected = 0;
-    if (!resolveReadback(found->second.shape, {}, "d3d12", areas, expected)) return false;
+    if (!resolveReadback(found->shape, {}, "d3d12", areas, expected)) return false;
     if (pixels.size() != expected) {
         logging::error("d3d12", "readback buffer size does not match the texture");
         return false;
@@ -705,7 +689,7 @@ bool D3D12Device::readTexture(TextureHandle texture, std::span<std::byte> pixels
     Readback readback;
     if (!submitOnce(
             [&](Submission& submission) {
-                return recordReadback(submission.list.Get(), found->second, areas, readback);
+                return recordReadback(submission.list.Get(), *found, areas, readback);
             },
             true))
         return false;
@@ -714,36 +698,34 @@ bool D3D12Device::readTexture(TextureHandle texture, std::span<std::byte> pixels
 
 ReadbackHandle D3D12Device::readback(TextureHandle texture, std::span<const Rect> areas) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_textures.find(texture.id);
-    if (!m_recording || m_inPass || found == m_textures.end() || !found->second.renderTarget) {
+    const Texture* found = m_textures.find(texture.id);
+    if (!m_recording || m_inPass || !found || !found->renderTarget) {
         logging::error("d3d12",
                        "a readback takes a render target, inside a frame and outside a pass");
         return {};
     }
     std::vector<Rect> resolved;
     size_t size = 0;
-    if (!resolveReadback(found->second.shape, areas, "d3d12", resolved, size)) return {};
+    if (!resolveReadback(found->shape, areas, "d3d12", resolved, size)) return {};
 
     Readback readback;
-    if (!recordReadback(m_list.Get(), found->second, resolved, readback)) return {};
+    if (!recordReadback(m_list.Get(), *found, resolved, readback)) return {};
     readback.frame = m_frameValue + 1;
 
-    const uint32_t id = m_nextId++;
-    m_readbacks.emplace(id, std::move(readback));
-    return {id};
+    return {m_readbacks.insert(std::move(readback))};
 }
 
 ReadbackStatus D3D12Device::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
     const std::lock_guard lock(m_mutex);
-    const auto found = m_readbacks.find(readback.id);
-    if (found == m_readbacks.end() || pixels.size() != found->second.size) {
+    const Readback* found = m_readbacks.find(readback.id);
+    if (!found || pixels.size() != found->size) {
         logging::error("d3d12", "unknown readback, or its buffer has the wrong size");
         return ReadbackStatus::Failed;
     }
     if (isLost()) return ReadbackStatus::Failed;
-    if (m_frameFence->GetCompletedValue() < found->second.frame) return ReadbackStatus::Pending;
-    const bool ok = copyOut(found->second, pixels);
-    m_readbacks.erase(found);
+    if (m_frameFence->GetCompletedValue() < found->frame) return ReadbackStatus::Pending;
+    const bool ok = copyOut(*found, pixels);
+    m_readbacks.erase(readback.id);
     return ok ? ReadbackStatus::Ready : ReadbackStatus::Failed;
 }
 

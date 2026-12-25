@@ -34,7 +34,12 @@ bool isColor(const std::vector<std::byte>& pixels, uint32_t x, int red, int gree
 
 int main(int argc, char** argv) {
     const bool validation = argc > 1 && std::string(argv[1]) == "--validation";
-    auto device = stratus::createDevice({.validation = validation});
+#if defined(__APPLE__)
+    const stratus::Backend backend = stratus::Backend::Metal;
+#else
+    const stratus::Backend backend = stratus::Backend::Vulkan;
+#endif
+    auto device = stratus::createDevice({.backend = backend, .validation = validation});
     if (!device) return 1;
     if (!device->limits().rayQuery) {
         stratus::logging::info("test", "skipped, the adapter has no ray query");

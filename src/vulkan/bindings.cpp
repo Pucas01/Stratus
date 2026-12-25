@@ -152,9 +152,8 @@ void VulkanDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
 void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const std::lock_guard lock(m_mutex);
     if (slot >= kMaxBufferSlots) return;
-    const auto found = m_buffers.find(buffer.id);
-    if (offset % kStorageOffsetAlignment != 0 ||
-        (found != m_buffers.end() && offset >= found->second.size)) {
+    const auto* found = m_buffers.find(buffer.id);
+    if (offset % kStorageOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("vk", "storage buffer offset is out of range or not aligned");
         return;
     }
@@ -167,14 +166,13 @@ void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
 void VulkanDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     const std::lock_guard lock(m_mutex);
     if (slot >= kMaxUniformSlots) return;
-    const auto found = m_buffers.find(buffer.id);
-    if (offset % kUniformOffsetAlignment != 0 ||
-        (found != m_buffers.end() && offset >= found->second.size)) {
+    const auto* found = m_buffers.find(buffer.id);
+    if (offset % kUniformOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("vk", "uniform buffer offset is out of range or not aligned");
         return;
     }
     if (m_boundUniforms[slot] == buffer.id && m_boundUniformOffsets[slot] == offset) return;
-    const bool dynamic = found != m_buffers.end() && found->second.transient;
+    const bool dynamic = found && found->transient;
     if (m_boundUniforms[slot] == buffer.id && dynamic)
         m_rebindUniforms = true;
     else
@@ -233,36 +231,35 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set, bool compute) {
 
     for (uint32_t slot = 0; slot < slots; ++slot) {
         if (group == kTextureGroup) {
-            auto found = m_textures.find(m_boundTextures[slot]);
-            if (found == m_textures.end() || isTarget(m_boundTextures[slot]) ||
-                m_boundTextures[slot] == m_depthTarget || found->second.shape.samples != 1 ||
+            const auto* found = m_textures.find(m_boundTextures[slot]);
+            if (!found || isTarget(m_boundTextures[slot]) ||
+                m_boundTextures[slot] == m_depthTarget || found->shape.samples != 1 ||
                 (compute && isStorageBound(m_boundTextures[slot])))
                 found = m_textures.find(m_defaultTexture.id);
-            images[slot] = {VK_NULL_HANDLE, found->second.view,
+            images[slot] = {VK_NULL_HANDLE, found->view,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         } else if (group == kSamplerGroup) {
-            auto found = m_samplers.find(m_boundSamplers[slot]);
-            if (found == m_samplers.end()) found = m_samplers.find(m_defaultSampler.id);
-            images[slot] = {found->second, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+            const auto* found = m_samplers.find(m_boundSamplers[slot]);
+            if (!found) found = m_samplers.find(m_defaultSampler.id);
+            images[slot] = {*found, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
         } else if (group == kUniformGroup) {
-            auto found = m_buffers.find(m_boundUniforms[slot]);
+            const auto* found = m_buffers.find(m_boundUniforms[slot]);
             VkDeviceSize offset = m_boundUniformOffsets[slot];
-            if (found == m_buffers.end() || found->second.usage != BufferUsage::Uniform) {
+            if (!found || found->usage != BufferUsage::Uniform) {
                 found = m_buffers.find(m_defaultUniform.id);
                 offset = 0;
             }
-            if (found->second.transient) offset = 0;
-            buffers[slot] = {
-                found->second.handle, offset,
-                std::min<VkDeviceSize>(found->second.size - offset, m_maxUniformRange)};
+            if (found->transient) offset = 0;
+            buffers[slot] = {found->handle, offset,
+                             std::min<VkDeviceSize>(found->size - offset, m_maxUniformRange)};
         } else {
-            auto found = m_buffers.find(m_boundBuffers[slot]);
+            const auto* found = m_buffers.find(m_boundBuffers[slot]);
             VkDeviceSize offset = m_boundOffsets[slot];
-            if (found == m_buffers.end() || found->second.usage != BufferUsage::Storage) {
+            if (!found || found->usage != BufferUsage::Storage) {
                 found = m_buffers.find(m_defaultBuffer.id);
                 offset = 0;
             }
-            buffers[slot] = {found->second.handle, offset, VK_WHOLE_SIZE};
+            buffers[slot] = {found->handle, offset, VK_WHOLE_SIZE};
         }
     }
 
@@ -297,8 +294,8 @@ bool VulkanDevice::flushBindings() {
         uint32_t dynamicCount = 0;
         if (group == kUniformGroup) {
             for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
-                const auto found = m_buffers.find(m_boundUniforms[slot]);
-                const bool dynamic = found != m_buffers.end() && found->second.transient;
+                const auto* found = m_buffers.find(m_boundUniforms[slot]);
+                const bool dynamic = found && found->transient;
                 m_dynamicOffsets[slot] = dynamic ? m_boundUniformOffsets[slot] : 0;
             }
             dynamicCount = kMaxUniformSlots;
@@ -319,8 +316,8 @@ bool VulkanDevice::isStorageBound(uint32_t texture) const {
 void VulkanDevice::setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) {
     const std::lock_guard lock(m_mutex);
     if (slot >= m_limits.storageTextureSlots) return;
-    const auto found = m_textures.find(texture.id);
-    if (texture && (found == m_textures.end() || mipLevel >= found->second.storageViews.size())) {
+    const auto* found = m_textures.find(texture.id);
+    if (texture && (!found || mipLevel >= found->storageViews.size())) {
         logging::error("vk", "that texture has no storage level like this");
         texture = {};
     }
@@ -332,13 +329,13 @@ void VulkanDevice::writeStorageTextures(VkDescriptorSet set) {
     std::array<VkDescriptorImageInfo, kMaxStorageTextureSlots> images{};
     std::array<VkWriteDescriptorSet, kMaxStorageTextureSlots> writes{};
     for (uint32_t slot = 0; slot < m_limits.storageTextureSlots; ++slot) {
-        auto found = m_textures.find(m_boundStorage[slot]);
+        const auto* found = m_textures.find(m_boundStorage[slot]);
         uint32_t level = m_boundStorageLevels[slot];
-        if (found == m_textures.end()) {
+        if (!found) {
             found = m_textures.find(m_defaultStorage.id);
             level = 0;
         }
-        images[slot] = {VK_NULL_HANDLE, found->second.storageViews[level], VK_IMAGE_LAYOUT_GENERAL};
+        images[slot] = {VK_NULL_HANDLE, found->storageViews[level], VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet& write = writes[slot];
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = set;
@@ -365,8 +362,8 @@ bool VulkanDevice::bindCompute() {
         uint32_t dynamicCount = 0;
         if (group == kUniformGroup) {
             for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
-                const auto found = m_buffers.find(m_boundUniforms[slot]);
-                const bool dynamic = found != m_buffers.end() && found->second.transient;
+                const auto* found = m_buffers.find(m_boundUniforms[slot]);
+                const bool dynamic = found && found->transient;
                 offsets[slot] = dynamic ? m_boundUniformOffsets[slot] : 0;
             }
             dynamicCount = kMaxUniformSlots;
