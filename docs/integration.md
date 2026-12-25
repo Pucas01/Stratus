@@ -27,9 +27,10 @@ The last block copies the Slang libraries next to your program on Windows and ma
 
 | Option | Default in your project | What it does |
 |---|---|---|
-| `STRATUS_SLANG` | On | Compile shaders at runtime |
-| `STRATUS_OPENGL` | On, always off on Apple | Build the OpenGL and OpenGL ES backend |
-| `STRATUS_IMGUI` | Off | Build the `stratus::imgui` library |
+| `STRATUS_SLANG` | On, always off on the web | Compile shaders at runtime |
+| `STRATUS_OPENGL` | On, always off on Apple and the web | Build the OpenGL and OpenGL ES backend |
+| `STRATUS_D3D12` | On, Windows only | Build the Direct3D 12 backend |
+| `STRATUS_IMGUI` | Off, not available on the web | Build the `stratus::imgui` library |
 
 ## Draw a triangle
 
@@ -157,9 +158,11 @@ You choose the backend with `DeviceDesc::backend` when you create the device.
 | Backend | Value | Where it runs |
 |---|---|---|
 | Vulkan | `stratus::Backend::Vulkan` | Linux, Windows, Android |
+| Direct3D 12 | `stratus::Backend::D3D12` | Windows |
 | Metal | `stratus::Backend::Metal` | Apple |
 | OpenGL 4.3 | `stratus::Backend::OpenGL` | Linux, Windows |
 | OpenGL ES 3.2 | `stratus::Backend::OpenGLES` | Linux, Android |
+| WebGPU | `stratus::Backend::WebGPU` | Web, with Emscripten |
 
 for easy switching, read it from the command line and put the result in `backend`:
 
@@ -170,6 +173,8 @@ stratus::Backend chooseBackend(int argc, char** argv) {
             return stratus::Backend::OpenGL;
         if (SDL_strcmp(argv[i], "--gles") == 0)
             return stratus::Backend::OpenGLES;
+        if (SDL_strcmp(argv[i], "--d3d12") == 0)
+            return stratus::Backend::D3D12;
     }
 #if defined(SDL_PLATFORM_APPLE)
     return stratus::Backend::Metal;
@@ -180,6 +185,31 @@ stratus::Backend chooseBackend(int argc, char** argv) {
 ```
 
 `createDevice` returns `nullptr` if the backend wasn't built or can't start.
+
+## Web {#web}
+
+The triangle above compiles its shaders at runtime, which the web build can't do. Compile them to WGSL with `slangc` before you build:
+
+```sh
+slangc shader.slang -target wgsl -entry vsMain -stage vertex -matrix-layout-column-major -o vertex.wgsl
+slangc shader.slang -target wgsl -entry psMain -stage fragment -matrix-layout-column-major -o fragment.wgsl
+```
+
+Load those files into `ShaderDesc::code` and set `ShaderDesc::entryPoint` to the function name, here `vsMain` and `psMain`. Give vertex inputs the semantics `ATTRIB0`, `ATTRIB1` and so on to set their locations.
+
+Point the device at a canvas by its CSS selector:
+
+```cpp
+static char canvas[] = "#canvas";
+auto device = stratus::createDevice({.backend = stratus::Backend::WebGPU,
+                                     .window = {stratus::WindowSystem::HtmlCanvas, nullptr, canvas},
+                                     .width = width,
+                                     .height = height});
+```
+
+Call `emscripten_sleep` once per frame so the browser can show it. Build with `emcmake cmake`; linking `stratus::stratus` adds the Emscripten flags it needs.
+
+WebGPU has no compute shaders, storage textures or swizzles yet.
 
 ## Next
 

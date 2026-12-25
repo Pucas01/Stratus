@@ -704,7 +704,7 @@ public:
     virtual TextureHandle createTexture(const TextureDesc& desc) = 0;
     /// @brief Creates a sampler.
     virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
-    /// @brief Creates a shader from SPIR-V.
+    /// @brief Creates a shader from SPIR-V, or WGSL on WebGPU.
     virtual ShaderHandle createShader(const ShaderDesc& desc) = 0;
     /// @brief Creates a pipeline. Its shaders can be destroyed afterwards.
     virtual PipelineHandle createPipeline(const PipelineDesc& desc) = 0;

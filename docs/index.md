@@ -7,7 +7,7 @@
 </div>
 \endhtmlonly
 
-Stratus runs on Vulkan, Metal, OpenGL and OpenGL ES, on Linux, Windows, macOS, iOS and Android.
+Stratus runs on Vulkan, D3D12, Metal, OpenGL, OpenGL ES and WebGPU, on Linux, Windows, macOS, iOS, Android and the web.
 
 Use Stratus if you want a graphics library with a lot of control and simple runtime shader compiling.
 
