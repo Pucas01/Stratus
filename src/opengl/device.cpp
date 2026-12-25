@@ -235,6 +235,7 @@ void OpenGLDevice::queryExtensions() {
     GLint count = 0;
     m_gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
     bool anisotropy = false;
+    bool viewportArray = !m_es;
     m_hasBptc = !m_es;
     m_hasAstc = m_es;
     m_hasDepthClamp = !m_es;
@@ -250,6 +251,7 @@ void OpenGLDevice::queryExtensions() {
         if (extension == "GL_KHR_texture_compression_astc_ldr") m_hasAstc = true;
         if (extension == "GL_EXT_depth_clamp") m_hasDepthClamp = true;
         if (extension == "GL_EXT_texture_norm16") m_hasNorm16 = true;
+        if (extension == "GL_OES_viewport_array") viewportArray = true;
         if (extension == "GL_KHR_debug")
             m_hasDebug = m_gl.ObjectLabel && m_gl.PushDebugGroup && m_gl.PopDebugGroup;
         if (extension == "GL_ARB_buffer_storage" || extension == "GL_EXT_buffer_storage")
@@ -258,6 +260,7 @@ void OpenGLDevice::queryExtensions() {
             extension == "GL_ARB_texture_filter_anisotropic")
             anisotropy = true;
     }
+    if (!viewportArray) m_gl.ViewportIndexedf = nullptr;
     if (anisotropy) m_gl.GetFloatv(kMaxTextureMaxAnisotropy, &m_maxAnisotropy);
 }
 
