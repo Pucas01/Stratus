@@ -13,6 +13,7 @@ constexpr GLbitfield kMapPersistent = 0x0040;
 constexpr GLbitfield kMapCoherent = 0x0080;
 constexpr GLbitfield kPersistentWrite = GL_MAP_WRITE_BIT | kMapPersistent | kMapCoherent;
 
+constexpr GLenum kR16Snorm = 0x8F98;
 constexpr GLenum kCompressedBc1 = 0x83F1;
 constexpr GLenum kCompressedBc3 = 0x83F3;
 constexpr GLenum kCompressedBc7 = 0x8E8C;
@@ -106,7 +107,7 @@ GlFormat glFormat(TextureFormat format) {
         case TextureFormat::R32Uint: return {GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT};
         case TextureFormat::RG32F: return {GL_RG32F, GL_RG, GL_FLOAT};
         case TextureFormat::RGBA32F: return {GL_RGBA32F, GL_RGBA, GL_FLOAT};
-        case TextureFormat::R16Snorm: return {GL_R16_SNORM, GL_RED, GL_SHORT};
+        case TextureFormat::R16Snorm: return {kR16Snorm, GL_RED, GL_SHORT};
         case TextureFormat::BC1Srgb: return {kCompressedBc1Srgb};
         case TextureFormat::BC2: return {kCompressedBc2};
         case TextureFormat::BC2Srgb: return {kCompressedBc2Srgb};
