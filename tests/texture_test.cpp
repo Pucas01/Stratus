@@ -744,7 +744,10 @@ void testTimingsAndMemory(stratus::Backend backend, const char* name, Context& o
     const bool frameOnly = backend == stratus::Backend::Metal && times.size() == 1 &&
                            times[0].name == "frame" && times[0].depth == 0 &&
                            times[0].milliseconds >= 0.0;
-    outer.expect(groupTimings || frameOnly, "GPU timings are missing or wrong");
+    const bool passesSkipped = backend == stratus::Backend::Metal && times.size() == 2 &&
+                               times[0].name == "frame" && times[1].name == "outer" &&
+                               times[0].milliseconds >= times[1].milliseconds;
+    outer.expect(groupTimings || frameOnly || passesSkipped, "GPU timings are missing or wrong");
     for (const auto& time : times)
         stratus::logging::info("test", "%s: %*s%s %.4f ms", name, static_cast<int>(time.depth * 2),
                                "", time.name.c_str(), time.milliseconds);

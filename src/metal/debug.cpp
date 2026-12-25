@@ -111,7 +111,11 @@ void MetalDevice::emitPushGroup(const char* name) {
         m_commands->pushDebugGroup(metalString(name));
     }
     if (m_gpuTimings) {
-        if (const auto query = m_timerSpans[m_frameIndex].open(name)) sampleTimestamp(*query);
+        TimerSpans& spans = m_timerSpans[m_frameIndex];
+        if (!canSample())
+            spans.skip();
+        else if (const auto query = spans.open(name))
+            sampleTimestamp(*query);
     }
 }
 

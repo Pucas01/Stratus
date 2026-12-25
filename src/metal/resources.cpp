@@ -3,6 +3,7 @@
 #include "vertex_layout.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace stratus::metal {
@@ -122,9 +123,26 @@ bool MetalDevice::uploadBuffer(MTL::Buffer* dest, uint32_t offset,
     const auto staging =
         own(m_device->newBuffer(data.data(), data.size(), MTL::ResourceStorageModeShared));
     if (!check(staging.get(), nullptr, "newBuffer")) return false;
-    return submitOnce([&](MTL::BlitCommandEncoder* encoder) {
-        encoder->copyFromBuffer(staging.get(), 0, dest, offset, data.size());
-    });
+    if (offset % 4 == 0 && data.size() % 4 == 0) {
+        return submitOnce([&](MTL::BlitCommandEncoder* encoder) {
+            encoder->copyFromBuffer(staging.get(), 0, dest, offset, data.size());
+        });
+    }
+
+    MTL::CommandBuffer* commands = m_queue->commandBuffer();
+    MTL::ComputeCommandEncoder* encoder = commands->computeCommandEncoder();
+    if (!check(encoder, nullptr, "computeCommandEncoder")) return false;
+    const std::array<uint32_t, 2> range{offset, static_cast<uint32_t>(data.size())};
+    encoder->setComputePipelineState(m_copyBytes.get());
+    encoder->setBuffer(staging.get(), 0, 0);
+    encoder->setBuffer(dest, 0, 1);
+    encoder->setBytes(range.data(), sizeof(range), 2);
+    encoder->dispatchThreadgroups(MTL::Size::Make((data.size() + 63) / 64, 1, 1),
+                                  MTL::Size::Make(64, 1, 1));
+    encoder->endEncoding();
+    watch(commands, "upload");
+    commands->commit();
+    return true;
 }
 
 template <typename Descriptor> void MetalDevice::recordArchive(Descriptor* descriptor) {
@@ -168,20 +186,7 @@ bool MetalDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
         logging::error("metal", "buffer update is out of range");
         return false;
     }
-    MTL::Buffer* dest = found->handle.get();
-
-    if (m_recording && !m_encoder) {
-        endComputePass();
-        const BufferBinding staging = stageUpload(data);
-        if (!staging.handle) return false;
-        MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
-        if (!check(encoder, nullptr, "blitCommandEncoder")) return false;
-        encoder->copyFromBuffer(staging.handle, staging.offset, dest, offset, data.size());
-        encoder->endEncoding();
-        return true;
-    }
-
-    return uploadBuffer(dest, offset, data);
+    return uploadBuffer(found->handle.get(), offset, data);
 }
 
 BufferSlice MetalDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
@@ -452,6 +457,7 @@ void MetalDevice::destroy(PipelineHandle pipeline) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
     if (m_pipeline == pipeline.id) clearPipeline();
+    if (m_computePipeline == pipeline.id) m_computePipeline = 0;
     m_pipelines.erase(pipeline.id);
 }
 

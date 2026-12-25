@@ -252,6 +252,9 @@ private:
     TextureHandle makeTexture(const TextureDesc& desc);
     void emitPushGroup(const char* name);
     void emitPopGroup();
+    bool canSample() const {
+        return m_encoder ? m_supportsDrawTimers : m_supportsStageTimers;
+    }
 
     bool init(const DeviceDesc& desc);
     void initBinaryArchive(const char* cacheDirectory);
@@ -316,6 +319,7 @@ private:
     NS::SharedPtr<MTL::Library> m_blitLibrary;
     NS::SharedPtr<MTL::SamplerState> m_blitSamplerNearest;
     NS::SharedPtr<MTL::SamplerState> m_blitSamplerLinear;
+    NS::SharedPtr<MTL::ComputePipelineState> m_copyBytes;
     NS::SharedPtr<MTL::ComputePipelineState> m_clearFloat2D;
     NS::SharedPtr<MTL::ComputePipelineState> m_clearFloat2DArray;
     NS::SharedPtr<MTL::ComputePipelineState> m_clearUint2D;
@@ -367,6 +371,7 @@ private:
     uint8_t m_stencilReference = 0;
 
     uint32_t m_pipeline = 0;
+    uint32_t m_computePipeline = 0;
     const Pipeline* m_activePipeline = nullptr;
     bool m_pipelineMatchesPass = false;
     std::array<BufferBinding, kMaxVertexBuffers> m_vertexBuffers{};

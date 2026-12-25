@@ -4,6 +4,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <new>
 #include <utility>
@@ -22,8 +23,8 @@ public:
     uint32_t insert(T value) {
         uint32_t index = 0;
         if (!m_free.empty()) {
-            index = m_free.back();
-            m_free.pop_back();
+            index = m_free.front();
+            m_free.pop_front();
         } else {
             if (m_allocated >= kIndexMask) return 0;
             index = m_allocated++;
@@ -107,7 +108,7 @@ private:
     }
 
     std::vector<std::unique_ptr<Page>> m_pages;
-    std::vector<uint32_t> m_free;
+    std::deque<uint32_t> m_free;
     uint32_t m_allocated = 0;
 };
 

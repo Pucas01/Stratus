@@ -28,6 +28,13 @@ fragment float4 blitFragment(Varyings input [[stage_in]], texture2d<float> sourc
     return source.sample(state, input.uv, level(0));
 }
 
+kernel void copyBytes(device const uchar* source [[buffer(0)]],
+                      device uchar* target [[buffer(1)]],
+                      constant uint2& range [[buffer(2)]],
+                      uint id [[thread_position_in_grid]]) {
+    if (id < range.y) target[range.x + id] = source[id];
+}
+
 kernel void clearFloat2D(texture2d<float, access::write> dst [[texture(0)]],
                          constant float4& color [[buffer(0)]],
                          uint2 id [[thread_position_in_grid]]) {
@@ -133,7 +140,7 @@ bool MetalDevice::createBlitLibrary() {
     m_blitLibrary = own(m_device->newLibrary(metalString(kBlitSource), options.get(), &error));
     if (!check(m_blitLibrary.get(), error, "blit shader")) return false;
 
-    const auto makeClear = [&](const char* name) -> NS::SharedPtr<MTL::ComputePipelineState> {
+    const auto makeKernel = [&](const char* name) -> NS::SharedPtr<MTL::ComputePipelineState> {
         const auto function = own(m_blitLibrary->newFunction(metalString(name)));
         if (!check(function.get(), nullptr, name)) return {};
         NS::Error* pipelineError = nullptr;
@@ -141,11 +148,13 @@ bool MetalDevice::createBlitLibrary() {
         if (!check(pipeline.get(), pipelineError, name)) return {};
         return pipeline;
     };
-    m_clearFloat2D = makeClear("clearFloat2D");
-    m_clearFloat2DArray = makeClear("clearFloat2DArray");
-    m_clearUint2D = makeClear("clearUint2D");
-    m_clearUint2DArray = makeClear("clearUint2DArray");
-    return m_clearFloat2D && m_clearFloat2DArray && m_clearUint2D && m_clearUint2DArray;
+    m_copyBytes = makeKernel("copyBytes");
+    m_clearFloat2D = makeKernel("clearFloat2D");
+    m_clearFloat2DArray = makeKernel("clearFloat2DArray");
+    m_clearUint2D = makeKernel("clearUint2D");
+    m_clearUint2DArray = makeKernel("clearUint2DArray");
+    return m_copyBytes && m_clearFloat2D && m_clearFloat2DArray && m_clearUint2D &&
+           m_clearUint2DArray;
 }
 
 MTL::RenderPipelineState* MetalDevice::blitPipeline(MTL::PixelFormat format) {

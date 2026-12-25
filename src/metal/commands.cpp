@@ -94,6 +94,7 @@ CommandList* MetalDevice::beginFrame() {
     m_recording = true;
     ++m_frameNumber;
     clearPipeline();
+    m_computePipeline = 0;
     m_vertexSlots = 0;
     m_vertexBuffers.fill({});
     m_indexBuffer = {};
@@ -200,8 +201,11 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
     for (uint32_t i = 0; i < layout.colorCount; ++i) {
         MTL::RenderPassColorAttachmentDescriptor* color = pass->colorAttachments()->object(i);
         color->setTexture(views[i]);
-        color->setLoadAction(desc.clear ? MTL::LoadActionClear : MTL::LoadActionLoad);
-        color->setStoreAction(MTL::StoreActionStore);
+        const bool memoryless = views[i]->storageMode() == MTL::StorageModeMemoryless;
+        color->setLoadAction(desc.clear   ? MTL::LoadActionClear
+                             : memoryless ? MTL::LoadActionDontCare
+                                          : MTL::LoadActionLoad);
+        color->setStoreAction(memoryless ? MTL::StoreActionDontCare : MTL::StoreActionStore);
         color->setClearColor(MTL::ClearColor::Make(desc.clearColor.r, desc.clearColor.g,
                                                    desc.clearColor.b, desc.clearColor.a));
     }
@@ -218,10 +222,12 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
         } else if (depth->shape.samples != layout.samples) {
             logging::error("metal", "depth texture has other samples than the target");
         } else {
-            const MTL::LoadAction load =
-                desc.clearDepthStencil ? MTL::LoadActionClear : MTL::LoadActionLoad;
-            const MTL::StoreAction store =
-                desc.discardDepthStencil ? MTL::StoreActionDontCare : MTL::StoreActionStore;
+            const MTL::LoadAction load = desc.clearDepthStencil ? MTL::LoadActionClear
+                                         : depth->memoryless    ? MTL::LoadActionDontCare
+                                                                : MTL::LoadActionLoad;
+            const MTL::StoreAction store = desc.discardDepthStencil || depth->memoryless
+                                               ? MTL::StoreActionDontCare
+                                               : MTL::StoreActionStore;
             MTL::RenderPassDepthAttachmentDescriptor* attachment = pass->depthAttachment();
             attachment->setTexture(depth->handle.get());
             attachment->setLoadAction(load);
@@ -266,8 +272,9 @@ void MetalDevice::attachResolve(MTL::RenderPassColorAttachmentDescriptor* color,
     }
     if (!canResolve(source->shape, found->shape, "metal")) return;
     color->setResolveTexture(found->handle.get());
-    color->setStoreAction(discardMultisample ? MTL::StoreActionMultisampleResolve
-                                             : MTL::StoreActionStoreAndMultisampleResolve);
+    color->setStoreAction(discardMultisample || source->memoryless
+                              ? MTL::StoreActionMultisampleResolve
+                              : MTL::StoreActionStoreAndMultisampleResolve);
     m_resolveTarget = target.id;
 }
 
@@ -286,6 +293,8 @@ void MetalDevice::endRenderPass() {
     clearPipeline();
 }
 
+// TODO: the state setters and draws skip m_mutex for speed, 
+// this MAY cause a nasty data race, if we find issues we know its here.
 void MetalDevice::setViewport(const Viewport& viewport) {
     if (!m_encoder || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     if (m_hasViewport && m_viewport.x == viewport.x && m_viewport.y == viewport.y &&
@@ -327,19 +336,11 @@ void MetalDevice::setStencilReference(uint8_t reference) {
 }
 
 void MetalDevice::setPipeline(PipelineHandle pipeline) {
-    if (pipeline.id == m_pipeline && m_activePipeline &&
-        (m_activePipeline->compute ? !m_encoder : static_cast<bool>(m_encoder)))
-        return;
+    if (pipeline.id == m_pipeline && m_activePipeline) return;
     const Pipeline* state = m_pipelines.find(pipeline.id);
     if (!state) return;
     if (state->compute) {
-        if (m_encoder) {
-            logging::error("metal", "compute pipelines cannot be bound inside a render pass");
-            return;
-        }
-        m_pipeline = pipeline.id;
-        m_activePipeline = state;
-        m_pipelineMatchesPass = false;
+        m_computePipeline = pipeline.id;
         return;
     }
     if (!m_encoder) return;
@@ -608,13 +609,14 @@ void MetalDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint3
 }
 
 void MetalDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) {
-    if (!m_recording || m_encoder || !m_activePipeline || !m_activePipeline->compute) {
+    const Pipeline* found = m_pipelines.find(m_computePipeline);
+    if (!m_recording || m_encoder || !found) {
         logging::error("metal", "dispatch needs a compute pipeline outside a render pass");
         return;
     }
     if (groupsX == 0 || groupsY == 0 || groupsZ == 0) return;
 
-    const Pipeline& pipeline = *m_activePipeline;
+    const Pipeline& pipeline = *found;
     const ResourceMask& used = pipeline.computeMask;
 
     bool hazard = false;
