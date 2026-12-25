@@ -72,8 +72,7 @@ void GpuDescriptors::reset() {
 }
 
 bool GpuDescriptors::addPage() {
-    auto heap =
-        createHeap(m_device, m_type, m_pageSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
+    auto heap = createHeap(m_device, m_type, m_pageSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
     if (!heap) return false;
     m_pages.push_back(std::move(heap));
     return true;

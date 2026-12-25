@@ -43,7 +43,7 @@ bool insideLayout(const spirv_cross::Compiler& compiler,
 
 } // namespace
 
-bool translate(const ShaderDesc& desc, std::string& source) {
+bool translate(const ShaderDesc& desc, const DeviceLimits& limits, std::string& source) {
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
     std::memcpy(words.data(), desc.code.data(), desc.code.size());
 
@@ -65,9 +65,9 @@ bool translate(const ShaderDesc& desc, std::string& source) {
         compiler.set_hlsl_options(options);
 
         const spirv_cross::ShaderResources resources = compiler.get_shader_resources();
-        if (!insideLayout(compiler, resources.separate_images, kTextureSpace, kMaxTextureSlots) ||
-            !insideLayout(compiler, resources.separate_samplers, kSamplerSpace,
-                          kMaxSamplerSlots) ||
+        if (!insideLayout(compiler, resources.separate_images, kTextureSpace,
+                          limits.textureSlots) ||
+            !insideLayout(compiler, resources.separate_samplers, kSamplerSpace, kMaxSamplerSlots) ||
             !insideLayout(compiler, resources.storage_buffers, kStorageSpace, kMaxBufferSlots) ||
             !insideLayout(compiler, resources.uniform_buffers, kUniformSpace, kMaxUniformSlots))
             return false;
@@ -79,7 +79,7 @@ bool translate(const ShaderDesc& desc, std::string& source) {
             const uint32_t binding = compiler.get_decoration(image.id, spv::DecorationBinding);
             const uint32_t group = compiler.get_decoration(image.id, spv::DecorationDescriptorSet);
             if (compute && group == kStorageSpace && binding >= kMaxBufferSlots &&
-                binding < kMaxBufferSlots + kMaxStorageTextureSlots)
+                binding < kMaxBufferSlots + limits.storageTextureSlots)
                 continue;
             logging::error("d3d12", "shader binding (%u, %u) is outside the binding layout",
                            binding, group);

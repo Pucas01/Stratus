@@ -15,20 +15,22 @@ namespace {
 constexpr float kMaxAnisotropy = 16.0f;
 
 constexpr std::array<D3D12_BLEND, 10> kColorFactors{
-    D3D12_BLEND_ZERO,       D3D12_BLEND_ONE,           D3D12_BLEND_SRC_COLOR,
-    D3D12_BLEND_INV_SRC_COLOR, D3D12_BLEND_SRC_ALPHA,  D3D12_BLEND_INV_SRC_ALPHA,
-    D3D12_BLEND_DEST_COLOR, D3D12_BLEND_INV_DEST_COLOR, D3D12_BLEND_DEST_ALPHA,
-    D3D12_BLEND_INV_DEST_ALPHA};
+    D3D12_BLEND_ZERO,       D3D12_BLEND_ONE,
+    D3D12_BLEND_SRC_COLOR,  D3D12_BLEND_INV_SRC_COLOR,
+    D3D12_BLEND_SRC_ALPHA,  D3D12_BLEND_INV_SRC_ALPHA,
+    D3D12_BLEND_DEST_COLOR, D3D12_BLEND_INV_DEST_COLOR,
+    D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA};
 
 constexpr std::array<D3D12_BLEND, 10> kAlphaFactors{
-    D3D12_BLEND_ZERO,       D3D12_BLEND_ONE,           D3D12_BLEND_SRC_ALPHA,
-    D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_SRC_ALPHA,  D3D12_BLEND_INV_SRC_ALPHA,
-    D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA, D3D12_BLEND_DEST_ALPHA,
-    D3D12_BLEND_INV_DEST_ALPHA};
+    D3D12_BLEND_ZERO,       D3D12_BLEND_ONE,
+    D3D12_BLEND_SRC_ALPHA,  D3D12_BLEND_INV_SRC_ALPHA,
+    D3D12_BLEND_SRC_ALPHA,  D3D12_BLEND_INV_SRC_ALPHA,
+    D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA,
+    D3D12_BLEND_DEST_ALPHA, D3D12_BLEND_INV_DEST_ALPHA};
 
 constexpr std::array<D3D12_BLEND_OP, 5> kBlendOps{D3D12_BLEND_OP_ADD, D3D12_BLEND_OP_SUBTRACT,
-                                                  D3D12_BLEND_OP_REV_SUBTRACT,
-                                                  D3D12_BLEND_OP_MIN, D3D12_BLEND_OP_MAX};
+                                                  D3D12_BLEND_OP_REV_SUBTRACT, D3D12_BLEND_OP_MIN,
+                                                  D3D12_BLEND_OP_MAX};
 
 constexpr std::array<D3D12_COMPARISON_FUNC, 8> kCompareOps{
     D3D12_COMPARISON_FUNC_NEVER,         D3D12_COMPARISON_FUNC_LESS,
@@ -122,8 +124,8 @@ ComPtr<ID3D12Resource> D3D12Device::allocate(D3D12_HEAP_TYPE heap, size_t size,
 }
 
 BufferHandle D3D12Device::allocateBuffer(size_t size, BufferUsage usage, bool transient) {
-    const size_t aligned = (size + kUniformOffsetAlignment - 1) / kUniformOffsetAlignment *
-                           kUniformOffsetAlignment;
+    const size_t aligned =
+        (size + kUniformOffsetAlignment - 1) / kUniformOffsetAlignment * kUniformOffsetAlignment;
     Buffer buffer;
     if (usage == BufferUsage::Storage) {
         D3D12_HEAP_PROPERTIES heap{};
@@ -139,9 +141,9 @@ BufferHandle D3D12Device::allocateBuffer(size_t size, BufferUsage usage, bool tr
         info.SampleDesc.Count = 1;
         info.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         info.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-        if (!check(m_device->CreateCommittedResource(
-                       &heap, D3D12_HEAP_FLAG_NONE, &info, D3D12_RESOURCE_STATE_COMMON, nullptr,
-                       IID_PPV_ARGS(&buffer.resource)),
+        if (!check(m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &info,
+                                                     D3D12_RESOURCE_STATE_COMMON, nullptr,
+                                                     IID_PPV_ARGS(&buffer.resource)),
                    "CreateCommittedResource"))
             return {};
     } else {
@@ -237,7 +239,7 @@ ShaderHandle D3D12Device::createShader(const ShaderDesc& desc) {
     }
     Shader shader;
     shader.stage = desc.stage;
-    if (!translate(desc, shader.source)) return {};
+    if (!translate(desc, m_limits, shader.source)) return {};
     shader.code = compile(shader.source, desc.stage, m_cacheDirectory);
     if (!shader.code) return {};
 
@@ -350,12 +352,12 @@ PipelineHandle D3D12Device::makePipeline(const PipelineDesc& desc) {
         const BlendState& blend = i == 0 ? desc.blend : desc.extraTargets[i - 1].blend;
         const uint8_t mask = i == 0 ? desc.colorWriteMask : desc.extraTargets[i - 1].writeMask;
         info.BlendState.RenderTarget[i] = targetBlend(blend, mask);
-        info.RTVFormats[i] = pipeline.layout.window ? kWindowFormat
-                                                    : viewFormat(pipeline.layout.colors[i]);
+        info.RTVFormats[i] =
+            pipeline.layout.window ? kWindowFormat : viewFormat(pipeline.layout.colors[i]);
     }
 
-    info.RasterizerState.FillMode = desc.fill == FillMode::Wireframe ? D3D12_FILL_MODE_WIREFRAME
-                                                                     : D3D12_FILL_MODE_SOLID;
+    info.RasterizerState.FillMode =
+        desc.fill == FillMode::Wireframe ? D3D12_FILL_MODE_WIREFRAME : D3D12_FILL_MODE_SOLID;
     info.RasterizerState.CullMode = lookup(kCullModes, desc.cull);
     info.RasterizerState.FrontCounterClockwise = TRUE;
     info.RasterizerState.DepthBias = static_cast<INT>(std::lround(desc.depth.bias));
@@ -365,16 +367,15 @@ PipelineHandle D3D12Device::makePipeline(const PipelineDesc& desc) {
 
     D3D12_DEPTH_STENCIL_DESC& depth = info.DepthStencilState;
     depth.DepthEnable = pipeline.layout.hasDepth && desc.depth.test;
-    depth.DepthWriteMask = desc.depth.write ? D3D12_DEPTH_WRITE_MASK_ALL
-                                            : D3D12_DEPTH_WRITE_MASK_ZERO;
+    depth.DepthWriteMask =
+        desc.depth.write ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
     depth.DepthFunc = lookup(kCompareOps, desc.depth.compare);
     depth.StencilEnable = pipeline.layout.hasDepth && desc.stencil.enabled;
     depth.StencilReadMask = desc.stencil.readMask;
     depth.StencilWriteMask = desc.stencil.writeMask;
-    depth.FrontFace = {lookup(kStencilOps, desc.stencil.fail),
-                       lookup(kStencilOps, desc.stencil.depthFail),
-                       lookup(kStencilOps, desc.stencil.pass),
-                       lookup(kCompareOps, desc.stencil.compare)};
+    depth.FrontFace = {
+        lookup(kStencilOps, desc.stencil.fail), lookup(kStencilOps, desc.stencil.depthFail),
+        lookup(kStencilOps, desc.stencil.pass), lookup(kCompareOps, desc.stencil.compare)};
     depth.BackFace = depth.FrontFace;
     if (pipeline.layout.hasDepth) info.DSVFormat = viewFormat(pipeline.layout.depth);
 

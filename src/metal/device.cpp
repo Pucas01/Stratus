@@ -49,6 +49,8 @@ bool MetalDevice::init(const DeviceDesc& desc) {
                               ? 16384
                               : 8192;
     m_limits = {side, side, 2048, kMaxUniformBytes, 16.0f};
+    m_limits.textureSlots =
+        resolveSlots(desc.textureSlots, kMaxTextureSlots, kMaxTextureSlots, "texture", "metal");
     m_queue = own(m_device->newCommandQueue());
     if (!check(m_queue.get(), nullptr, "newCommandQueue")) return false;
 

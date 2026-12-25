@@ -13,6 +13,6 @@ inline constexpr uint32_t kUniformSpace = 3;
 inline constexpr uint32_t kConstantSpace = 4;
 inline constexpr uint32_t kVertexInfoSpace = 5;
 
-bool translate(const ShaderDesc& desc, std::string& source);
+bool translate(const ShaderDesc& desc, const DeviceLimits& limits, std::string& source);
 
 } // namespace stratus::d3d12

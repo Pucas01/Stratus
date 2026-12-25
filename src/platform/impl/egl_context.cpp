@@ -3,10 +3,10 @@
 #include "platform/impl/egl_context.h"
 #include "stratus/log.h"
 
-#include <map>
-#include <mutex>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <map>
+#include <mutex>
 
 #if !defined(__ANDROID__)
 #include <wayland-egl.h>

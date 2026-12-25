@@ -230,8 +230,8 @@ bool OpenGLDevice::generateMipmaps(TextureHandle texture) {
         return false;
     }
     const TextureShape& shape = found->second.shape;
-    if (shape.levels < 2 || isCompressed(shape.format) ||
-        (m_es && shape.format == TextureFormat::R32F)) {
+    if (shape.levels < 2 || isCompressed(shape.format) || shape.format == TextureFormat::R32Uint ||
+        shape.format == TextureFormat::R16Snorm || (m_es && !isFilterable(shape.format))) {
         logging::error("gl", "mipmaps cannot be generated for this texture");
         return false;
     }
@@ -282,7 +282,7 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
     const auto right = static_cast<GLint>(to.x + to.width);
     const auto bottom = static_cast<GLint>(to.y + to.height);
     const bool linear = !input.depth && desc.filter == Filter::Linear &&
-                        !(m_es && input.shape.format == TextureFormat::R32F);
+                        !(m_es && !isFilterable(input.shape.format));
     m_gl.BlitFramebuffer(from.x, from.y, static_cast<GLint>(from.x + from.width),
                          static_cast<GLint>(from.y + from.height), desc.flipX ? right : to.x,
                          desc.flipY ? bottom : to.y, desc.flipX ? to.x : right,
@@ -342,7 +342,7 @@ void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
 
 void OpenGLDevice::setTexture(uint32_t slot, TextureHandle texture) {
     const Scope scope(*this);
-    if (slot < kMaxTextureSlots) m_boundTextures[slot] = texture.id;
+    if (slot < m_limits.textureSlots) m_boundTextures[slot] = texture.id;
 }
 
 void OpenGLDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
@@ -400,7 +400,9 @@ void OpenGLDevice::bindSamplers(const Pipeline& pipeline) {
                                                       : m_defaultTexture.id);
         auto sampler = m_samplers.find(m_boundSamplers[binding.samplerSlot]);
         if (sampler == m_samplers.end()) sampler = m_samplers.find(m_defaultSampler.id);
-        if (texture->second.depth || (m_es && texture->second.shape.format == TextureFormat::R32F))
+        const TextureFormat format = texture->second.shape.format;
+        if (texture->second.depth || format == TextureFormat::R32Uint ||
+            (m_es && !isFilterable(format)))
             sampler = m_samplers.find(m_nearestSampler.id);
 
         BoundUnit uncached;

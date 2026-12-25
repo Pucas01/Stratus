@@ -157,11 +157,22 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     m_graphicsFamily = m_device.get_queue_index(vkb::QueueType::graphics).value();
     m_hasCompute = m_device.queue_families[m_graphicsFamily].queueFlags & VK_QUEUE_COMPUTE_BIT;
 
+    const VkPhysicalDeviceLimits& deviceLimits = m_device.physical_device.properties.limits;
+    m_limits.textureSlots = resolveSlots(desc.textureSlots, kMaxTextureSlots,
+                                         std::min(deviceLimits.maxPerStageDescriptorSampledImages,
+                                                  deviceLimits.maxDescriptorSetSampledImages),
+                                         "texture", "vk");
+    m_limits.storageTextureSlots =
+        m_hasCompute ? resolveSlots(desc.storageTextureSlots, kMaxStorageTextureSlots,
+                                    std::min(deviceLimits.maxPerStageDescriptorStorageImages,
+                                             deviceLimits.maxDescriptorSetStorageImages),
+                                    "storage texture", "vk")
+                     : 0;
+
     chooseDepthFormat();
 
     return createAllocator() && createLayouts() && createFrames() && createTimers() &&
-           createDefaultResources() &&
-           (m_headless || recreateSwapchain());
+           createDefaultResources() && (m_headless || recreateSwapchain());
 }
 
 void VulkanDevice::chooseDepthFormat() {

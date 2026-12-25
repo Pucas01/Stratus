@@ -100,6 +100,7 @@ public:
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
     bool generateMipmaps(TextureHandle texture) override;
+    bool clearTexture(TextureHandle texture, Color value) override;
     bool blit(const BlitDesc& desc) override;
     ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
     ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
@@ -290,6 +291,8 @@ private:
     bool m_hasWireframe = false;
     bool m_hasCompute = false;
     bool m_hasStorageFormats = false;
+    uint32_t groupSlots(uint32_t group) const;
+    bool insideSlots(std::span<const uint32_t> words) const;
     uint32_t m_computePipeline = 0;
     std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorage{};
     std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorageLevels{};

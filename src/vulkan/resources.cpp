@@ -171,6 +171,7 @@ ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
     }
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
     std::memcpy(words.data(), desc.code.data(), desc.code.size());
+    if (!insideSlots(words)) return {};
 
     VkShaderModuleCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
@@ -369,8 +370,7 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
     const std::shared_lock shaders(m_shaderMutex);
     std::unique_lock lock(m_mutex);
     const auto found = m_shaders.find(desc.shader.id);
-    if (!m_hasCompute || found == m_shaders.end() ||
-        found->second.stage != ShaderStage::Compute) {
+    if (!m_hasCompute || found == m_shaders.end() || found->second.stage != ShaderStage::Compute) {
         logging::error("vk", "a compute pipeline needs a compute shader and a capable adapter");
         return {};
     }
@@ -386,9 +386,9 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
     info.layout = m_pipelineLayout;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    if (!check(vkCreateComputePipelines(m_device.device, VK_NULL_HANDLE, 1, &info, nullptr,
-                                        &pipeline),
-               "vkCreateComputePipelines"))
+    if (!check(
+            vkCreateComputePipelines(m_device.device, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline),
+            "vkCreateComputePipelines"))
         return {};
 
     lock.lock();

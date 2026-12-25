@@ -58,8 +58,8 @@ ComPtr<ID3D12RootSignature> createRootSignature(ID3D12Device* device,
                                                 const D3D12_ROOT_SIGNATURE_DESC& desc) {
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob,
-                                           &errors))) {
+    if (FAILED(
+            D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &errors))) {
         logging::error("d3d12", "root signature: %s",
                        errors ? static_cast<const char*>(errors->GetBufferPointer()) : "failed");
         return nullptr;
@@ -113,7 +113,8 @@ bool D3D12Device::init(const DeviceDesc& desc) {
     m_validation = desc.validation;
     m_gpuTimings = desc.gpuTimings;
     if (desc.cacheDirectory)
-        m_cacheDirectory = std::filesystem::path(reinterpret_cast<const char8_t*>(desc.cacheDirectory));
+        m_cacheDirectory =
+            std::filesystem::path(reinterpret_cast<const char8_t*>(desc.cacheDirectory));
 
     UINT factoryFlags = 0;
     if (m_validation) {
@@ -144,6 +145,21 @@ bool D3D12Device::init(const DeviceDesc& desc) {
                "D3D12CreateDevice"))
         return false;
     if (m_validation) m_device.As(&m_infoQueue);
+
+    constexpr std::array<D3D_FEATURE_LEVEL, 3> kLevels{
+        D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_12_0};
+    D3D12_FEATURE_DATA_FEATURE_LEVELS levels{static_cast<UINT>(kLevels.size()), kLevels.data(),
+                                             D3D_FEATURE_LEVEL_11_0};
+    m_device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &levels, sizeof(levels));
+    const uint32_t views = levels.MaxSupportedFeatureLevel >= D3D_FEATURE_LEVEL_11_1
+                               ? D3D12_UAV_SLOT_COUNT
+                               : D3D12_PS_CS_UAV_REGISTER_COUNT;
+    m_limits.textureSlots =
+        resolveSlots(desc.textureSlots, kMaxTextureSlots,
+                     D3D12_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT, "texture", "d3d12");
+    m_limits.storageTextureSlots =
+        resolveSlots(desc.storageTextureSlots, kMaxStorageTextureSlots, views - kMaxBufferSlots,
+                     "storage texture", "d3d12");
 
     const D3D12_COMMAND_QUEUE_DESC queue{D3D12_COMMAND_LIST_TYPE_DIRECT, 0,
                                          D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
@@ -194,9 +210,9 @@ bool D3D12Device::init(const DeviceDesc& desc) {
 }
 
 bool D3D12Device::createRootSignatures() {
-    D3D12_DESCRIPTOR_RANGE textures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxTextureSlots, 0, 0, 0};
-    D3D12_DESCRIPTOR_RANGE samplers{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, kMaxSamplerSlots, 0, 1,
+    D3D12_DESCRIPTOR_RANGE textures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, m_limits.textureSlots, 0, 0,
                                     0};
+    D3D12_DESCRIPTOR_RANGE samplers{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, kMaxSamplerSlots, 0, 1, 0};
     std::array<D3D12_ROOT_PARAMETER, kRootCount> parameters{};
     parameters[kTextureTableRoot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[kTextureTableRoot].DescriptorTable = {1, &textures};
@@ -218,7 +234,7 @@ bool D3D12Device::createRootSignatures() {
         m_device.Get(), {kRootCount, parameters.data(), 0, nullptr,
                          D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT});
 
-    D3D12_DESCRIPTOR_RANGE images{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kMaxStorageTextureSlots,
+    D3D12_DESCRIPTOR_RANGE images{D3D12_DESCRIPTOR_RANGE_TYPE_UAV, m_limits.storageTextureSlots,
                                   kMaxBufferSlots, 2, 0};
     std::array<D3D12_ROOT_PARAMETER, kComputeRootCount> compute{};
     std::copy_n(parameters.begin(), kConstantRoot + 1, compute.begin());
@@ -226,9 +242,9 @@ bool D3D12Device::createRootSignatures() {
         compute[kStorageRoot + slot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
     compute[kImageRoot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     compute[kImageRoot].DescriptorTable = {1, &images};
-    m_computeSignature = createRootSignature(
-        m_device.Get(),
-        {kComputeRootCount, compute.data(), 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE});
+    m_computeSignature =
+        createRootSignature(m_device.Get(), {kComputeRootCount, compute.data(), 0, nullptr,
+                                             D3D12_ROOT_SIGNATURE_FLAG_NONE});
 
     D3D12_DESCRIPTOR_RANGE source{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
     std::array<D3D12_ROOT_PARAMETER, 2> blit{};
@@ -247,10 +263,10 @@ bool D3D12Device::createRootSignatures() {
         filters[i].MaxLOD = D3D12_FLOAT32_MAX;
         filters[i].ShaderRegister = i;
     }
-    m_blitSignature = createRootSignature(
-        m_device.Get(), {static_cast<UINT>(blit.size()), blit.data(),
-                         static_cast<UINT>(filters.size()), filters.data(),
-                         D3D12_ROOT_SIGNATURE_FLAG_NONE});
+    m_blitSignature =
+        createRootSignature(m_device.Get(), {static_cast<UINT>(blit.size()), blit.data(),
+                                             static_cast<UINT>(filters.size()), filters.data(),
+                                             D3D12_ROOT_SIGNATURE_FLAG_NONE});
 
     m_blitVertex = compileBlit("blitVertex", "vs_5_1");
     m_blitFragment = compileBlit("blitFragment", "ps_5_1");

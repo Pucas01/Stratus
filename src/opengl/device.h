@@ -269,6 +269,7 @@ private:
     bool m_hasS3tcSrgb = false;
     bool m_hasBptc = false;
     bool m_hasAstc = false;
+    bool m_hasNorm16 = false;
     bool m_hasBufferStorage = false;
     bool m_hasDepthClamp = false;
     std::array<GLsync, kFramesInFlight> m_frameFences{};

@@ -45,9 +45,7 @@ void read(Module& module, const uint32_t* words, spv::Op op, uint32_t count) {
     switch (op) {
         case spv::OpTypeBool: module.boolType = words[1]; break;
         case spv::OpTypeVector:
-        case spv::OpTypeMatrix:
-            module.types[words[1]] = {op, words[2], words[3], 0, {}};
-            break;
+        case spv::OpTypeMatrix: module.types[words[1]] = {op, words[2], words[3], 0, {}}; break;
         case spv::OpTypeArray:
         case spv::OpTypeRuntimeArray: module.types[words[1]] = {op, words[2], 0, 0, {}}; break;
         case spv::OpTypeStruct:

@@ -10,7 +10,7 @@ namespace {
 constexpr uint32_t kBlockSize = 4;
 
 bool resolvable(TextureFormat format) {
-    return !isDepth(format) && format != TextureFormat::R32F;
+    return !isDepth(format) && isFilterable(format);
 }
 
 } // namespace
@@ -20,14 +20,18 @@ FormatBlock formatBlock(TextureFormat format) {
         case TextureFormat::R8: return {1, 1};
         case TextureFormat::RG8:
         case TextureFormat::RGB565:
-        case TextureFormat::R16F: return {1, 2};
+        case TextureFormat::R16F:
+        case TextureFormat::R16Snorm: return {1, 2};
         case TextureFormat::RGBA8:
         case TextureFormat::RGBA8Srgb:
         case TextureFormat::RG16F:
         case TextureFormat::R32F:
+        case TextureFormat::R32Uint:
         case TextureFormat::Depth32F:
         case TextureFormat::DepthStencil: return {1, 4};
-        case TextureFormat::RGBA16F: return {1, 8};
+        case TextureFormat::RGBA16F:
+        case TextureFormat::RG32F: return {1, 8};
+        case TextureFormat::RGBA32F: return {1, 16};
         case TextureFormat::BC1:
         case TextureFormat::BC1Srgb: return {kBlockSize, 8};
         case TextureFormat::BC2:
@@ -44,6 +48,32 @@ FormatBlock formatBlock(TextureFormat format) {
 
 bool isDepth(TextureFormat format) {
     return format == TextureFormat::DepthStencil || format == TextureFormat::Depth32F;
+}
+
+bool isFilterable(TextureFormat format) {
+    return format != TextureFormat::R32F && format != TextureFormat::RG32F &&
+           format != TextureFormat::RGBA32F && format != TextureFormat::R32Uint;
+}
+
+bool mipmappable(TextureFormat format) {
+    return isFilterable(format) && format != TextureFormat::R16Snorm;
+}
+
+uint32_t clearWord(float value) {
+    if (value >= 4294967296.0f) return UINT32_MAX;
+    return static_cast<uint32_t>(std::max(0.0f, value));
+}
+
+uint32_t resolveSlots(uint32_t wanted, uint32_t maximum, uint32_t supported, const char* kind,
+                      const char* tag) {
+    const uint32_t asked = std::clamp(wanted, 1u, maximum);
+    const uint32_t count = std::min(asked, supported);
+    if (wanted > maximum)
+        logging::warn(tag, "%u %s slots were asked for, the most is %u", wanted, kind, maximum);
+    if (count < asked)
+        logging::warn(tag, "this adapter gives %u of the %u %s slots asked for", count, asked,
+                      kind);
+    return count;
 }
 
 bool isAstc(TextureFormat format) {
@@ -164,6 +194,10 @@ bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const Texture
         logging::error(tag, "blit area is out of bounds");
         return false;
     }
+    if (source.format == TextureFormat::R32Uint || target.format == TextureFormat::R32Uint) {
+        logging::error(tag, "integer textures cannot be copied");
+        return false;
+    }
     if (source.layers != 1 || isCompressed(source.format)) {
         logging::error(tag, "only uncompressed 2D textures can be copied");
         return false;
@@ -186,8 +220,7 @@ bool resolveBlit(const BlitDesc& desc, const TextureShape& source, const Texture
 
 bool validSize(const TextureShape& shape, TextureType type, const DeviceLimits& limits,
                const char* tag) {
-    const uint32_t side =
-        type == TextureType::Cube ? limits.maxCubeSize : limits.maxTextureSize;
+    const uint32_t side = type == TextureType::Cube ? limits.maxCubeSize : limits.maxTextureSize;
     if (shape.width > side || shape.height > side) {
         logging::error(tag, "texture is %ux%u, this adapter allows %ux%u", shape.width,
                        shape.height, side, side);
@@ -212,6 +245,13 @@ bool resolveTexture(const TextureDesc& desc, const char* tag, TextureShape& shap
     if (desc.width == 0 || desc.height == 0 || desc.layers == 0 ||
         (!array && !cube && desc.layers != 1) || (desc.renderTarget && array)) {
         logging::error(tag, "texture size, type and layers do not match");
+        return false;
+    }
+
+    const bool sampledOnly =
+        desc.format == TextureFormat::R32Uint || desc.format == TextureFormat::R16Snorm;
+    if (sampledOnly && (desc.renderTarget || desc.generateMipmaps)) {
+        logging::error(tag, "this format takes no render target or generated mipmaps");
         return false;
     }
 

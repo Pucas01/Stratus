@@ -48,15 +48,15 @@ bool bindBuffers(spirv_cross::CompilerGLSL& compiler, const spirv_cross::ShaderR
     return true;
 }
 
-bool combineSamplers(spirv_cross::CompilerGLSL& compiler, std::vector<SamplerBinding>& samplers) {
+bool combineSamplers(spirv_cross::CompilerGLSL& compiler, uint32_t textureSlots,
+                     std::vector<SamplerBinding>& samplers) {
     const spirv_cross::VariableID dummy = compiler.build_dummy_sampler_for_combined_images();
     compiler.build_combined_image_samplers();
 
     for (const spirv_cross::CombinedImageSampler& combined :
          compiler.get_combined_image_samplers()) {
         SamplerBinding binding;
-        if (!slotOf(compiler, combined.image_id, kTextureSet, kMaxTextureSlots,
-                    binding.textureSlot))
+        if (!slotOf(compiler, combined.image_id, kTextureSet, textureSlots, binding.textureSlot))
             return false;
         if (combined.sampler_id != dummy && !slotOf(compiler, combined.sampler_id, kSamplerSet,
                                                     kMaxSamplerSlots, binding.samplerSlot))
@@ -74,7 +74,7 @@ bool combineSamplers(spirv_cross::CompilerGLSL& compiler, std::vector<SamplerBin
 
 } // namespace
 
-bool translate(const ShaderDesc& desc, bool es, Translation& translation) {
+bool translate(const ShaderDesc& desc, bool es, uint32_t textureSlots, Translation& translation) {
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
     std::memcpy(words.data(), desc.code.data(), words.size() * sizeof(uint32_t));
     const bool vertex = desc.stage == ShaderStage::Vertex;
@@ -96,7 +96,7 @@ bool translate(const ShaderDesc& desc, bool es, Translation& translation) {
 
         const auto resources = compiler.get_shader_resources();
         if (!bindBuffers(compiler, resources, vertex ? "Vertex" : "Fragment") ||
-            !combineSamplers(compiler, translation.samplers))
+            !combineSamplers(compiler, textureSlots, translation.samplers))
             return false;
 
         translation.source = compiler.compile();

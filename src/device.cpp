@@ -23,6 +23,11 @@ void CommandList::setStorageTexture(uint32_t, TextureHandle, uint32_t) {
     logging::error("device", "this backend has no storage textures");
 }
 
+bool CommandList::clearTexture(TextureHandle, Color) {
+    logging::error("device", "this backend has no storage textures");
+    return false;
+}
+
 void CommandList::dispatch(uint32_t, uint32_t, uint32_t) {
     logging::error("device", "this backend has no compute shaders");
 }

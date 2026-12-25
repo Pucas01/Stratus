@@ -1,14 +1,14 @@
 #pragma once
 
+#include "d3d12/descriptors.h"
 #include "debug_groups.h"
 #include "gpu_timer.h"
-#include "d3d12/descriptors.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
 #include "transient_pool.h"
 
-#include <filesystem>
 #include <dxgi1_6.h>
+#include <filesystem>
 
 #include <array>
 #include <functional>
@@ -24,8 +24,7 @@ inline constexpr uint32_t kFramesInFlight = 2;
 inline constexpr uint32_t kSwapBuffers = 3;
 inline constexpr DXGI_FORMAT kWindowFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
 inline constexpr D3D12_RESOURCE_STATES kSampled =
-    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
-    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 inline constexpr UINT kTextureTableRoot = 0;
 inline constexpr UINT kSamplerTableRoot = 1;
@@ -162,8 +161,7 @@ public:
     bool endFrame() override;
     bool isLost() const override;
     bool readTexture(TextureHandle texture, std::span<std::byte> pixels) override;
-    ReadbackStatus collectReadback(ReadbackHandle readback,
-                                   std::span<std::byte> pixels) override;
+    ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }
 
@@ -184,6 +182,7 @@ public:
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
     bool generateMipmaps(TextureHandle texture) override;
+    bool clearTexture(TextureHandle texture, Color value) override;
     bool blit(const BlitDesc& desc) override;
     ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
     void setViewport(const Viewport& viewport) override;
@@ -232,9 +231,8 @@ private:
     void createViews(Texture& texture);
     void releaseViews(Texture& texture);
     ID3D12PipelineState* blitPipeline(DXGI_FORMAT format);
-    bool drawBlit(ID3D12GraphicsCommandList* list, GpuDescriptors& views,
-                  const BlitSource& source, D3D12_CPU_DESCRIPTOR_HANDLE target,
-                  DXGI_FORMAT targetFormat, const Rect& area,
+    bool drawBlit(ID3D12GraphicsCommandList* list, GpuDescriptors& views, const BlitSource& source,
+                  D3D12_CPU_DESCRIPTOR_HANDLE target, DXGI_FORMAT targetFormat, const Rect& area,
                   const std::array<float, 4>& uv, bool linear);
     bool recordMipmaps(ID3D12GraphicsCommandList* list, GpuDescriptors& views,
                        const Texture& texture);

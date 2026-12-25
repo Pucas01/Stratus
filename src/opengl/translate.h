@@ -23,6 +23,6 @@ struct Translation {
     std::vector<SamplerBinding> samplers;
 };
 
-bool translate(const ShaderDesc& desc, bool es, Translation& translation);
+bool translate(const ShaderDesc& desc, bool es, uint32_t textureSlots, Translation& translation);
 
 } // namespace stratus::opengl

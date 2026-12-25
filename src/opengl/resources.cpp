@@ -66,7 +66,8 @@ void convertTexels(TextureFormat format, std::span<const std::byte> source,
         const std::byte* texel = &source[i * step];
         std::byte* out = &pixels[i * stride];
         if (format == TextureFormat::R8 || format == TextureFormat::RG8 ||
-            format == TextureFormat::R32F) {
+            format == TextureFormat::R32F || format == TextureFormat::RG32F ||
+            format == TextureFormat::RGBA32F) {
             std::memcpy(out, texel, stride);
         } else if (format == TextureFormat::RGB565) {
             const auto scale = [texel](size_t channel, int top) {
@@ -102,6 +103,10 @@ GlFormat glFormat(TextureFormat format) {
         case TextureFormat::RGBA8Srgb: return {GL_SRGB8_ALPHA8, GL_RGBA, GL_UNSIGNED_BYTE};
         case TextureFormat::R32F: return {GL_R32F, GL_RED, GL_FLOAT};
         case TextureFormat::RG16F: return {GL_RG16F, GL_RG, GL_HALF_FLOAT};
+        case TextureFormat::R32Uint: return {GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT};
+        case TextureFormat::RG32F: return {GL_RG32F, GL_RG, GL_FLOAT};
+        case TextureFormat::RGBA32F: return {GL_RGBA32F, GL_RGBA, GL_FLOAT};
+        case TextureFormat::R16Snorm: return {GL_R16_SNORM, GL_RED, GL_SHORT};
         case TextureFormat::BC1Srgb: return {kCompressedBc1Srgb};
         case TextureFormat::BC2: return {kCompressedBc2};
         case TextureFormat::BC2Srgb: return {kCompressedBc2Srgb};
@@ -277,7 +282,7 @@ TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
     m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_A,
                        componentSwizzle(desc.swizzle.a, GL_ALPHA));
 
-    if (desc.generateMipmaps && m_es && shape.format == TextureFormat::R32F) {
+    if (desc.generateMipmaps && m_es && !isFilterable(shape.format)) {
         logging::error("gl", "mipmaps cannot be generated for this format");
         return {};
     }
@@ -523,8 +528,8 @@ void OpenGLDevice::writeRegion(const Texture& texture, const TextureRegion& regi
         m_gl.TexSubImage3D(texture.target, level, x, y, layer, width, height, 1, format.layout,
                            format.type, data.data());
     else if (compressed)
-        m_gl.CompressedTexSubImage2D(target, level, x, y, width, height, format.internal,
-                                     size, data.data());
+        m_gl.CompressedTexSubImage2D(target, level, x, y, width, height, format.internal, size,
+                                     data.data());
     else
         m_gl.TexSubImage2D(target, level, x, y, width, height, format.layout, format.type,
                            data.data());
@@ -557,6 +562,7 @@ bool OpenGLDevice::supportsFormat(TextureFormat format) const {
         case TextureFormat::BC7Srgb: return m_hasBptc;
         case TextureFormat::ASTC4x4:
         case TextureFormat::ASTC4x4Srgb: return m_hasAstc;
+        case TextureFormat::R16Snorm: return !m_es || m_hasNorm16;
         default: return true;
     }
 }
@@ -603,7 +609,7 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
         return {};
     }
     Translation translation;
-    if (!translate(desc, m_es, translation)) return {};
+    if (!translate(desc, m_es, m_limits.textureSlots, translation)) return {};
 
     Shader shader{m_gl.CreateShader(desc.stage == ShaderStage::Vertex ? GL_VERTEX_SHADER
                                                                       : GL_FRAGMENT_SHADER),

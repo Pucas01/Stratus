@@ -90,6 +90,8 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     m_limits = {integer(GL_MAX_TEXTURE_SIZE), integer(GL_MAX_CUBE_MAP_TEXTURE_SIZE),
                 integer(GL_MAX_ARRAY_TEXTURE_LAYERS), static_cast<uint32_t>(m_maxUniformRange),
                 m_maxAnisotropy};
+    m_limits.textureSlots = resolveSlots(desc.textureSlots, kMaxTextureSlots,
+                                         integer(GL_MAX_TEXTURE_IMAGE_UNITS), "texture", "gl");
     m_gl.Disable(GL_DITHER);
 #if defined(GL_PROGRAM_POINT_SIZE)
     if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);
@@ -147,8 +149,7 @@ void OpenGLDevice::waitIdle() {
     const Scope scope(*this);
     if (m_usingShared)
         for (const GLsync fence : m_frameFences)
-            if (fence)
-                m_gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+            if (fence) m_gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
     m_gl.Finish();
 }
 
@@ -248,6 +249,7 @@ void OpenGLDevice::queryExtensions() {
         if (extension == "GL_EXT_texture_compression_bptc") m_hasBptc = true;
         if (extension == "GL_KHR_texture_compression_astc_ldr") m_hasAstc = true;
         if (extension == "GL_EXT_depth_clamp") m_hasDepthClamp = true;
+        if (extension == "GL_EXT_texture_norm16") m_hasNorm16 = true;
         if (extension == "GL_KHR_debug")
             m_hasDebug = m_gl.ObjectLabel && m_gl.PushDebugGroup && m_gl.PopDebugGroup;
         if (extension == "GL_ARB_buffer_storage" || extension == "GL_EXT_buffer_storage")

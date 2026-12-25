@@ -93,8 +93,8 @@ ComPtr<ID3DBlob> compile(const std::string& source, ShaderStage stage,
     }
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main",
-                          profile, kCompileFlags, 0, &code, &errors))) {
+    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", profile,
+                          kCompileFlags, 0, &code, &errors))) {
         logging::error("d3d12", "shader compile: %s",
                        errors ? static_cast<const char*>(errors->GetBufferPointer()) : "failed");
         return nullptr;

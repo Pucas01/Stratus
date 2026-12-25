@@ -7,11 +7,11 @@
 #include "texture_format.h"
 #include "transient_pool.h"
 
-#include <memory>
-#include <atomic>
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
+#include <atomic>
+#include <memory>
 
 #include <array>
 #include <functional>

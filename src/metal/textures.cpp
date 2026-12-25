@@ -63,6 +63,10 @@ MTL::PixelFormat pixelFormat(TextureFormat format) {
         case TextureFormat::RG16F: return MTL::PixelFormatRG16Float;
         case TextureFormat::RGBA16F: return MTL::PixelFormatRGBA16Float;
         case TextureFormat::R32F: return MTL::PixelFormatR32Float;
+        case TextureFormat::R32Uint: return MTL::PixelFormatR32Uint;
+        case TextureFormat::RG32F: return MTL::PixelFormatRG32Float;
+        case TextureFormat::RGBA32F: return MTL::PixelFormatRGBA32Float;
+        case TextureFormat::R16Snorm: return MTL::PixelFormatR16Snorm;
         case TextureFormat::BC1: return MTL::PixelFormatBC1_RGBA;
         case TextureFormat::BC1Srgb: return MTL::PixelFormatBC1_RGBA_sRGB;
         case TextureFormat::BC2: return MTL::PixelFormatBC2_RGBA;
@@ -147,7 +151,7 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
         return {};
     }
     if (!validSamples(shape.samples, sampleCounts(), "metal")) return {};
-    if (desc.generateMipmaps && shape.format == TextureFormat::R32F) {
+    if (desc.generateMipmaps && !isFilterable(shape.format)) {
         logging::error("metal", "mipmaps cannot be generated for this format");
         return {};
     }
@@ -253,7 +257,7 @@ bool MetalDevice::generateMipmaps(TextureHandle texture) {
         return false;
     }
     const TextureShape& shape = found->second.shape;
-    if (shape.levels < 2 || isCompressed(shape.format) || shape.format == TextureFormat::R32F) {
+    if (shape.levels < 2 || isCompressed(shape.format) || !mipmappable(shape.format)) {
         logging::error("metal", "mipmaps cannot be generated for this texture");
         return false;
     }
@@ -314,7 +318,7 @@ bool MetalDevice::blit(const BlitDesc& desc) {
     }
 
     const auto samplerInfo = own(MTL::SamplerDescriptor::alloc()->init());
-    const bool linear = desc.filter == Filter::Linear && input.shape.format != TextureFormat::R32F;
+    const bool linear = desc.filter == Filter::Linear && isFilterable(input.shape.format);
     const MTL::SamplerMinMagFilter filtering =
         linear ? MTL::SamplerMinMagFilterLinear : MTL::SamplerMinMagFilterNearest;
     samplerInfo->setMinFilter(filtering);

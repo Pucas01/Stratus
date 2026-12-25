@@ -65,8 +65,8 @@ Block find(const std::string& source, std::string_view name) {
 
 void append(std::string& out, const std::string& qualifiers, const Member& slot,
             const std::string& name) {
-    out += "    " + qualifiers + slot.type + " " + name + slot.array + " : " + slot.semantic +
-           ";\n";
+    out +=
+        "    " + qualifiers + slot.type + " " + name + slot.array + " : " + slot.semantic + ";\n";
 }
 
 } // namespace

@@ -16,6 +16,6 @@ struct Translation {
     std::string entryPoint;
 };
 
-bool translate(const ShaderDesc& desc, bool ios, Translation& translation);
+bool translate(const ShaderDesc& desc, bool ios, uint32_t textureSlots, Translation& translation);
 
 } // namespace stratus::metal

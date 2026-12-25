@@ -32,6 +32,11 @@ struct PassLayout {
 };
 
 bool isDepth(TextureFormat format);
+bool isFilterable(TextureFormat format);
+bool mipmappable(TextureFormat format);
+uint32_t clearWord(float value);
+uint32_t resolveSlots(uint32_t wanted, uint32_t maximum, uint32_t supported, const char* kind,
+                      const char* tag);
 bool isAstc(TextureFormat format);
 bool resolvePipelineLayout(const PipelineDesc& desc, const char* tag, PassLayout& layout);
 bool validSamples(uint32_t samples, uint32_t supported, const char* tag);

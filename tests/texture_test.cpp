@@ -15,7 +15,6 @@
 #include <span>
 #include <string>
 #include <thread>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -131,12 +130,11 @@ void testCube(Context& context) {
         context.device.createPipeline({vertex, fragment, stratus::TextureFormat::RGBA8});
     constexpr std::array<uint32_t, 6> kFaces{kPackedRed,   kPackedGreen, kPackedBlue,
                                              kPackedWhite, kPackedBlack, kPackedRed};
-    const auto texture = context.device.createTexture(
-        {.type = stratus::TextureType::Cube,
-         .width = 1,
-         .height = 1,
-         .layers = 6,
-         .data = std::as_bytes(std::span(kFaces))});
+    const auto texture = context.device.createTexture({.type = stratus::TextureType::Cube,
+                                                       .width = 1,
+                                                       .height = 1,
+                                                       .layers = 6,
+                                                       .data = std::as_bytes(std::span(kFaces))});
     context.expect(pipeline && texture, "could not create a cube map");
 
     const auto previous = context.pipeline;
@@ -144,8 +142,9 @@ void testCube(Context& context) {
     const std::array<Pixel, 6> wanted{kRed, kGreen, kBlue, kWhite, Pixel{0, 0, 0, 255}, kRed};
     bool faces = true;
     for (uint32_t face = 0; face < wanted.size(); ++face)
-        faces &= matches(sample(context, texture, context.nearest, {static_cast<float>(face), 1.0f}),
-                         wanted[face]);
+        faces &=
+            matches(sample(context, texture, context.nearest, {static_cast<float>(face), 1.0f}),
+                    wanted[face]);
     context.expect(faces, "a cube map face has the wrong texels");
     context.pipeline = previous;
 
@@ -161,13 +160,13 @@ void testOtherThreadInFrame(Context& context) {
     stratus::TextureHandle target;
     std::thread([&] {
         const std::array<uint32_t, 1> blue{kPackedBlue};
-        const auto dropped = context.device.createTexture(
-            {.width = 1, .height = 1, .renderTarget = true});
+        const auto dropped =
+            context.device.createTexture({.width = 1, .height = 1, .renderTarget = true});
         context.device.destroy(dropped);
         texture = context.device.createTexture(
             {.width = 1, .height = 1, .data = std::as_bytes(std::span(blue))});
-        target = context.device.createTexture(
-            {.width = kSize, .height = kSize, .renderTarget = true});
+        target =
+            context.device.createTexture({.width = kSize, .height = kSize, .renderTarget = true});
     }).join();
 
     commands->beginRenderPass({.target = target});
@@ -683,11 +682,10 @@ void testLimits(Context& context) {
     stratus::logging::setMinLevel(stratus::LogLevel::Off);
     const auto wide = context.device.createTexture(
         {.width = limits.maxTextureSize + 1, .height = 1, .renderTarget = true});
-    const auto deep = context.device.createTexture(
-        {.type = stratus::TextureType::Texture2DArray,
-         .width = 1,
-         .height = 1,
-         .layers = limits.maxTextureLayers + 1});
+    const auto deep = context.device.createTexture({.type = stratus::TextureType::Texture2DArray,
+                                                    .width = 1,
+                                                    .height = 1,
+                                                    .layers = limits.maxTextureLayers + 1});
     stratus::logging::setMinLevel(stratus::LogLevel::Info);
     context.expect(!wide && !deep, "a texture over the limits was created");
 }
@@ -722,11 +720,9 @@ void testTimingsAndMemory(stratus::Backend backend, const char* name, Context& o
     const auto device = stratus::createDevice({.backend = backend, .gpuTimings = true});
     if (!device) return outer.expect(false, "could not create a timed device");
     const auto before = device->memoryStats();
-    const auto target =
-        device->createTexture({.width = 256, .height = 256, .renderTarget = true});
+    const auto target = device->createTexture({.width = 256, .height = 256, .renderTarget = true});
     const auto after = device->memoryStats();
-    outer.expect(after.textureBytes - before.textureBytes == 256 * 256 * 4 &&
-                     after.bufferBytes > 0,
+    outer.expect(after.textureBytes - before.textureBytes == 256 * 256 * 4 && after.bufferBytes > 0,
                  "memory stats are wrong");
     for (int frame = 0; frame < 6; ++frame) {
         stratus::CommandList* commands = device->beginFrame();
@@ -1325,8 +1321,8 @@ void testCompute(Context& context) {
     const auto filled =
         device.createTexture({.width = 8, .height = 8, .storage = true, .mipLevels = 2});
     const auto drawn = device.createTexture({.width = 4, .height = 4, .renderTarget = true});
-    const auto result = device.createTexture(
-        {.width = 4, .height = 4, .renderTarget = true, .storage = true});
+    const auto result =
+        device.createTexture({.width = 4, .height = 4, .renderTarget = true, .storage = true});
     const std::array<float, 4> zero{};
     const auto values = device.createBuffer({std::as_bytes(std::span(zero))});
     const auto show = device.createPipeline(
@@ -1365,9 +1361,9 @@ void testCompute(Context& context) {
         commands->setTexture(0, filled);
         commands->setTexture(1, drawn);
         commands->setUniformBuffer(
-            0, commands->writeTransient(std::as_bytes(std::span(added)),
-                                        stratus::BufferUsage::Uniform)
-                   .buffer);
+            0,
+            commands->writeTransient(std::as_bytes(std::span(added)), stratus::BufferUsage::Uniform)
+                .buffer);
         commands->dispatch(1, 1);
 
         commands->beginRenderPass({.target = shown});
@@ -1385,9 +1381,9 @@ void testCompute(Context& context) {
     for (size_t i = 0; i < pixels.size(); ++i)
         matches &= std::abs(std::to_integer<int>(pixels[i]) - expected[i % 4]) <= kTolerance;
     if (!matches)
-        stratus::logging::error("test", "compute gave %d %d %d %d",
-                                std::to_integer<int>(pixels[0]), std::to_integer<int>(pixels[1]),
-                                std::to_integer<int>(pixels[2]), std::to_integer<int>(pixels[3]));
+        stratus::logging::error("test", "compute gave %d %d %d %d", std::to_integer<int>(pixels[0]),
+                                std::to_integer<int>(pixels[1]), std::to_integer<int>(pixels[2]),
+                                std::to_integer<int>(pixels[3]));
     context.expect(matches, "compute result is wrong");
 
     context.expect(device.readTexture(shown, pixels), "could not read the drawn buffer");
@@ -1405,6 +1401,81 @@ void testCompute(Context& context) {
     device.destroy(filled);
     device.destroy(sum);
     device.destroy(fill);
+}
+
+void testSlots(Context& context, stratus::Backend backend) {
+    stratus::Device& device = context.device;
+    if (!device.supportsCompute()) return;
+    const stratus::DeviceLimits& limits = device.limits();
+    context.expect(limits.textureSlots == stratus::kMaxTextureSlots,
+                   "not every texture slot is there");
+    if (limits.storageTextureSlots < stratus::kMaxStorageTextureSlots) return;
+
+    const std::array formats{stratus::TextureFormat::R32Uint, stratus::TextureFormat::RG32F,
+                             stratus::TextureFormat::RGBA32F, stratus::TextureFormat::R16Snorm};
+    const std::array<stratus::Color, 4> values{
+        {{77, 0, 0, 0}, {0, 128.0f / 255.0f, 0, 0}, {0, 0, 32.0f / 255.0f, 0}, {1, 0, 0, 0}}};
+    std::array<stratus::TextureHandle, 4> inputs{};
+    for (size_t i = 0; i < formats.size(); ++i) {
+        context.expect(device.supportsStorage(formats[i]), "a new format has no storage");
+        inputs[i] = device.createTexture(
+            {.format = formats[i], .width = 4, .height = 4, .storage = true, .mipLevels = 2});
+    }
+    const auto result =
+        device.createTexture({.width = 4, .height = 4, .renderTarget = true, .storage = true});
+    const auto shader = testing::loadShader(device, stratus::ShaderStage::Compute,
+                                            "test_compute.slots.spv", "csSlots");
+    const auto pipeline = device.createComputePipeline({.shader = shader});
+    context.expect(pipeline && result, "could not use the last slots");
+    if (!context.passed) return;
+
+    for (int frame = 0; frame < 2; ++frame) {
+        stratus::CommandList* commands = device.beginFrame();
+        context.expect(commands, "no frame for the slots");
+        if (!commands) return;
+        for (size_t i = 0; i < inputs.size(); ++i)
+            context.expect(commands->clearTexture(inputs[i], values[i]), "could not clear");
+        commands->setPipeline(pipeline);
+        for (uint32_t i = 0; i < inputs.size(); ++i)
+            commands->setTexture(12 + i, inputs[i]);
+        commands->setStorageTexture(stratus::kMaxStorageTextureSlots - 1, result);
+        commands->dispatch(1, 1);
+        commands->setStorageTexture(stratus::kMaxStorageTextureSlots - 1, {});
+        for (uint32_t i = 0; i < inputs.size(); ++i)
+            commands->setTexture(12 + i, {});
+        device.endFrame();
+    }
+
+    Image pixels(4 * 4 * kBytesPerPixel);
+    context.expect(device.readTexture(result, pixels), "could not read the slot result");
+    const std::array<int, 4> expected{64, 128, 32, 255};
+    bool matches = true;
+    for (size_t i = 0; i < pixels.size(); ++i)
+        matches &= std::abs(std::to_integer<int>(pixels[i]) - expected[i % 4]) <= kTolerance;
+    if (!matches)
+        stratus::logging::error("test", "the last slots gave %d %d %d %d",
+                                std::to_integer<int>(pixels[0]), std::to_integer<int>(pixels[1]),
+                                std::to_integer<int>(pixels[2]), std::to_integer<int>(pixels[3]));
+    context.expect(matches, "cleared textures were not read back right");
+
+    const auto small =
+        stratus::createDevice({.backend = backend, .textureSlots = 4, .storageTextureSlots = 2});
+    context.expect(small && small->limits().textureSlots == 4 &&
+                       small->limits().storageTextureSlots == 2,
+                   "lowered slot counts were not kept");
+    if (small) {
+        stratus::logging::setMinLevel(stratus::LogLevel::Off);
+        const bool accepted = static_cast<bool>(testing::loadShader(
+            *small, stratus::ShaderStage::Compute, "test_compute.slots.spv", "csSlots"));
+        stratus::logging::setMinLevel(stratus::LogLevel::Info);
+        context.expect(!accepted, "a shader past the slot count was accepted");
+    }
+
+    device.destroy(pipeline);
+    device.destroy(shader);
+    device.destroy(result);
+    for (const stratus::TextureHandle input : inputs)
+        device.destroy(input);
 }
 
 bool runBackend(stratus::Backend backend, const char* name, bool validation) {
@@ -1438,6 +1509,7 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
     testUpdates(context);
     testTargets(context);
     testCompute(context);
+    testSlots(context, backend);
     testMultipleTargets(context);
     testMultisample(context);
     testFloatDepth(context);
@@ -1462,17 +1534,16 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation) {
 std::vector<std::pair<std::filesystem::path, uintmax_t>>
 buildCached(const std::filesystem::path& directory) {
     const std::u8string text = directory.u8string();
-    const auto device = stratus::createDevice(
-        {.backend = stratus::Backend::D3D12,
-         .cacheDirectory = reinterpret_cast<const char*>(text.c_str())});
+    const auto device =
+        stratus::createDevice({.backend = stratus::Backend::D3D12,
+                               .cacheDirectory = reinterpret_cast<const char*>(text.c_str())});
     if (!device) return {};
-    const auto vertex = testing::loadShader(*device, stratus::ShaderStage::Vertex,
-                                            "test_link.vert.spv", "vsMain");
+    const auto vertex =
+        testing::loadShader(*device, stratus::ShaderStage::Vertex, "test_link.vert.spv", "vsMain");
     const auto fragment = testing::loadShader(*device, stratus::ShaderStage::Fragment,
                                               "test_link.frag.spv", "psMain");
-    if (!device->createPipeline({.vertex = vertex,
-                                 .fragment = fragment,
-                                 .colorFormat = stratus::TextureFormat::RGBA8}))
+    if (!device->createPipeline(
+            {.vertex = vertex, .fragment = fragment, .colorFormat = stratus::TextureFormat::RGBA8}))
         return {};
     std::vector<std::pair<std::filesystem::path, uintmax_t>> files;
     for (const auto& entry : std::filesystem::directory_iterator(directory))
@@ -1491,7 +1562,8 @@ bool testShaderCache() {
         passed = buildCached(directory) == first;
     }
     std::filesystem::remove_all(directory);
-    if (!passed) stratus::logging::error("test", "d3d12: the shader cache was not reused or rebuilt");
+    if (!passed)
+        stratus::logging::error("test", "d3d12: the shader cache was not reused or rebuilt");
     return passed;
 }
 #endif

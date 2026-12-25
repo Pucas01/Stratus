@@ -177,7 +177,7 @@ ShaderHandle MetalDevice::createShader(const ShaderDesc& desc) {
         return {};
     }
     Translation translation;
-    if (!translate(desc, TARGET_OS_IPHONE != 0, translation)) return {};
+    if (!translate(desc, TARGET_OS_IPHONE != 0, m_limits.textureSlots, translation)) return {};
 
     NS::Error* error = nullptr;
     const auto options = own(MTL::CompileOptions::alloc()->init());
@@ -225,8 +225,7 @@ PipelineHandle MetalDevice::makePipeline(const PipelineDesc& desc) {
 
     const auto info = own(MTL::RenderPipelineDescriptor::alloc()->init());
     info->setVertexFunction(vertex.get());
-    if (desc.name)
-        info->setLabel(NS::String::string(desc.name, NS::UTF8StringEncoding));
+    if (desc.name) info->setLabel(NS::String::string(desc.name, NS::UTF8StringEncoding));
     info->setFragmentFunction(fragment.get());
     info->setRasterSampleCount(desc.samples);
 

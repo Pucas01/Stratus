@@ -1,5 +1,5 @@
-#include "vulkan/device.h"
 #include "texture_format.h"
+#include "vulkan/device.h"
 
 namespace stratus::vulkan {
 
@@ -54,9 +54,8 @@ PipelineHandle VulkanDevice::createComputePipeline(const ComputePipelineDesc& de
 
 void VulkanDevice::writeTimestamp(std::optional<uint32_t> query) {
     if (query && m_queryPools[m_frameIndex])
-        vkCmdWriteTimestamp2(m_frames[m_frameIndex].commands,
-                             VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, m_queryPools[m_frameIndex],
-                             *query);
+        vkCmdWriteTimestamp2(m_frames[m_frameIndex].commands, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                             m_queryPools[m_frameIndex], *query);
 }
 
 bool VulkanDevice::createTimers() {

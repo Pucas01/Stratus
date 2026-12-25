@@ -35,8 +35,7 @@ CommandList* MetalDevice::beginFrame() {
     }
     const AutoreleasePool pool;
     if (previous) previous->waitUntilCompleted();
-    if (previous && m_gpuTimings &&
-        previous->status() == MTL::CommandBufferStatusCompleted) {
+    if (previous && m_gpuTimings && previous->status() == MTL::CommandBufferStatusCompleted) {
         const double milliseconds = (previous->GPUEndTime() - previous->GPUStartTime()) * 1e3;
         const std::lock_guard lock(m_mutex);
         m_timings = {{"frame", 0, milliseconds}};
@@ -280,7 +279,7 @@ void MetalDevice::setConstants(std::span<const std::byte> data) {
 
 void MetalDevice::setTexture(uint32_t slot, TextureHandle texture) {
     const std::lock_guard lock(m_mutex);
-    if (slot >= kMaxTextureSlots || m_boundTextures[slot] == texture.id) return;
+    if (slot >= m_limits.textureSlots || m_boundTextures[slot] == texture.id) return;
     m_boundTextures[slot] = texture.id;
     m_dirty = true;
 }

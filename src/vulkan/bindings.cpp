@@ -2,6 +2,7 @@
 #include "stratus/log.h"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace stratus::vulkan {
 namespace {
@@ -23,13 +24,49 @@ constexpr uint32_t kOpaqueWhite = 0xFFFFFFFF;
 
 } // namespace
 
+uint32_t VulkanDevice::groupSlots(uint32_t group) const {
+    return group == kTextureGroup ? m_limits.textureSlots : kGroups[group].slots;
+}
+
+bool VulkanDevice::insideSlots(std::span<const uint32_t> words) const {
+    constexpr size_t kHeaderWords = 5;
+    constexpr uint32_t kOpDecorate = 71;
+    constexpr uint32_t kBinding = 33;
+    constexpr uint32_t kDescriptorSet = 34;
+
+    std::unordered_map<uint32_t, uint32_t> bindings;
+    std::unordered_map<uint32_t, uint32_t> sets;
+    for (size_t at = kHeaderWords; at < words.size();) {
+        const uint32_t length = words[at] >> 16;
+        if (length == 0 || length > words.size() - at) break;
+        if ((words[at] & 0xFFFF) == kOpDecorate && length == 4) {
+            if (words[at + 2] == kBinding) bindings[words[at + 1]] = words[at + 3];
+            if (words[at + 2] == kDescriptorSet) sets[words[at + 1]] = words[at + 3];
+        }
+        at += length;
+    }
+    for (const auto& [id, binding] : bindings) {
+        const auto set = sets.find(id);
+        if (set == sets.end()) continue;
+        const uint32_t end = set->second == kTextureGroup ? m_limits.textureSlots
+                             : set->second == kBufferGroup
+                                 ? kMaxBufferSlots + m_limits.storageTextureSlots
+                                 : UINT32_MAX;
+        if (binding < end) continue;
+        logging::error("vk", "shader binding (%u, %u) is past the slots this device has", binding,
+                       set->second);
+        return false;
+    }
+    return true;
+}
+
 bool VulkanDevice::createLayouts() {
     for (uint32_t group = 0; group < kBindGroupCount; ++group) {
         std::vector<VkDescriptorSetLayoutBinding> bindings;
-        for (uint32_t slot = 0; slot < kGroups[group].slots; ++slot)
+        for (uint32_t slot = 0; slot < groupSlots(group); ++slot)
             bindings.push_back({slot, kGroups[group].type, 1, kConstantStages, nullptr});
         if (group == kBufferGroup)
-            for (uint32_t slot = 0; slot < kMaxStorageTextureSlots; ++slot)
+            for (uint32_t slot = 0; slot < m_limits.storageTextureSlots; ++slot)
                 bindings.push_back({kMaxBufferSlots + slot, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
                                     VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
 
@@ -89,7 +126,7 @@ void VulkanDevice::resetBindings() {
 }
 
 void VulkanDevice::setTexture(uint32_t slot, TextureHandle texture) {
-    if (slot >= kMaxTextureSlots || m_boundTextures[slot] == texture.id) return;
+    if (slot >= m_limits.textureSlots || m_boundTextures[slot] == texture.id) return;
     const std::lock_guard lock(m_mutex);
     m_boundTextures[slot] = texture.id;
     m_dirtyGroups[kTextureGroup] = true;
@@ -143,9 +180,9 @@ VkDescriptorSet VulkanDevice::allocateSet(VkDescriptorSetLayout layout) {
         if (fresh) {
             std::array<VkDescriptorPoolSize, kBindGroupCount + 1> sizes{};
             for (uint32_t group = 0; group < kBindGroupCount; ++group)
-                sizes[group] = {kGroups[group].type, kGroups[group].slots * kSetsPerPool};
+                sizes[group] = {kGroups[group].type, groupSlots(group) * kSetsPerPool};
             sizes[kBindGroupCount] = {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                      kMaxStorageTextureSlots * kSetsPerPool};
+                                      std::max(m_limits.storageTextureSlots, 1u) * kSetsPerPool};
 
             VkDescriptorPoolCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -179,7 +216,7 @@ VkDescriptorSet VulkanDevice::allocateSet(VkDescriptorSetLayout layout) {
 void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set, bool compute) {
     std::array<VkDescriptorImageInfo, std::max(kMaxTextureSlots, kMaxSamplerSlots)> images{};
     std::array<VkDescriptorBufferInfo, std::max(kMaxBufferSlots, kMaxUniformSlots)> buffers{};
-    const uint32_t slots = kGroups[group].slots;
+    const uint32_t slots = groupSlots(group);
 
     for (uint32_t slot = 0; slot < slots; ++slot) {
         if (group == kTextureGroup) {
@@ -268,10 +305,9 @@ bool VulkanDevice::isStorageBound(uint32_t texture) const {
 
 void VulkanDevice::setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) {
     const std::lock_guard lock(m_mutex);
-    if (slot >= kMaxStorageTextureSlots) return;
+    if (slot >= m_limits.storageTextureSlots) return;
     const auto found = m_textures.find(texture.id);
-    if (texture &&
-        (found == m_textures.end() || mipLevel >= found->second.storageViews.size())) {
+    if (texture && (found == m_textures.end() || mipLevel >= found->second.storageViews.size())) {
         logging::error("vk", "that texture has no storage level like this");
         texture = {};
     }
@@ -282,15 +318,14 @@ void VulkanDevice::setStorageTexture(uint32_t slot, TextureHandle texture, uint3
 void VulkanDevice::writeStorageTextures(VkDescriptorSet set) {
     std::array<VkDescriptorImageInfo, kMaxStorageTextureSlots> images{};
     std::array<VkWriteDescriptorSet, kMaxStorageTextureSlots> writes{};
-    for (uint32_t slot = 0; slot < kMaxStorageTextureSlots; ++slot) {
+    for (uint32_t slot = 0; slot < m_limits.storageTextureSlots; ++slot) {
         auto found = m_textures.find(m_boundStorage[slot]);
         uint32_t level = m_boundStorageLevels[slot];
         if (found == m_textures.end()) {
             found = m_textures.find(m_defaultStorage.id);
             level = 0;
         }
-        images[slot] = {VK_NULL_HANDLE, found->second.storageViews[level],
-                        VK_IMAGE_LAYOUT_GENERAL};
+        images[slot] = {VK_NULL_HANDLE, found->second.storageViews[level], VK_IMAGE_LAYOUT_GENERAL};
         VkWriteDescriptorSet& write = writes[slot];
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         write.dstSet = set;
@@ -299,7 +334,8 @@ void VulkanDevice::writeStorageTextures(VkDescriptorSet set) {
         write.descriptorCount = 1;
         write.pImageInfo = &images[slot];
     }
-    vkUpdateDescriptorSets(m_device.device, kMaxStorageTextureSlots, writes.data(), 0, nullptr);
+    vkUpdateDescriptorSets(m_device.device, m_limits.storageTextureSlots, writes.data(), 0,
+                           nullptr);
 }
 
 bool VulkanDevice::bindCompute() {

@@ -111,6 +111,10 @@ DXGI_FORMAT viewFormat(TextureFormat format) {
         case TextureFormat::ASTC4x4:
         case TextureFormat::ASTC4x4Srgb: return DXGI_FORMAT_UNKNOWN;
         case TextureFormat::Depth32F: return DXGI_FORMAT_D32_FLOAT;
+        case TextureFormat::R32Uint: return DXGI_FORMAT_R32_UINT;
+        case TextureFormat::RG32F: return DXGI_FORMAT_R32G32_FLOAT;
+        case TextureFormat::RGBA32F: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+        case TextureFormat::R16Snorm: return DXGI_FORMAT_R16_SNORM;
         case TextureFormat::DepthStencil: return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
     }
     return DXGI_FORMAT_UNKNOWN;
@@ -121,8 +125,8 @@ bool D3D12Device::supportsFormat(TextureFormat format) const {
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
     support.Format = viewFormat(format);
     if (support.Format == DXGI_FORMAT_UNKNOWN) return false;
-    if (FAILED(m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support,
-                                             sizeof(support))))
+    if (FAILED(
+            m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))))
         return false;
     return (support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != 0;
 }
@@ -135,13 +139,17 @@ bool D3D12Device::supportsStorage(TextureFormat format) const {
         case TextureFormat::R8:
         case TextureFormat::RG8:
         case TextureFormat::R16F:
-        case TextureFormat::RG16F: break;
+        case TextureFormat::RG16F:
+        case TextureFormat::R32Uint:
+        case TextureFormat::RG32F:
+        case TextureFormat::RGBA32F:
+        case TextureFormat::R16Snorm: break;
         default: return false;
     }
     D3D12_FEATURE_DATA_FORMAT_SUPPORT support{};
     support.Format = viewFormat(format);
-    if (FAILED(m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support,
-                                             sizeof(support))))
+    if (FAILED(
+            m_device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))))
         return false;
     return (support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) &&
            (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE);
@@ -206,8 +214,8 @@ void D3D12Device::createViews(Texture& texture) {
     if (texture.depth) {
         D3D12_DEPTH_STENCIL_VIEW_DESC depth{};
         depth.Format = viewFormat(shape.format);
-        depth.ViewDimension = shape.samples > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS
-                                                : D3D12_DSV_DIMENSION_TEXTURE2D;
+        depth.ViewDimension =
+            shape.samples > 1 ? D3D12_DSV_DIMENSION_TEXTURE2DMS : D3D12_DSV_DIMENSION_TEXTURE2D;
         texture.dsv = m_dsvDescriptors.allocate();
         m_device->CreateDepthStencilView(texture.resource.Get(), &depth, texture.dsv);
     } else {
@@ -244,13 +252,13 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
         return {};
     }
     if (!validSamples(shape.samples, sampleCounts(), "d3d12")) return {};
-    if (desc.generateMipmaps && shape.format == TextureFormat::R32F) {
+    if (desc.generateMipmaps && !isFilterable(shape.format)) {
         logging::error("d3d12", "mipmaps cannot be generated for this format");
         return {};
     }
 
-    if (desc.storage && (desc.type == TextureType::Cube || shape.samples > 1 ||
-                         !supportsStorage(shape.format))) {
+    if (desc.storage &&
+        (desc.type == TextureType::Cube || shape.samples > 1 || !supportsStorage(shape.format))) {
         logging::error("d3d12", "this texture cannot be a storage texture");
         return {};
     }
@@ -267,7 +275,7 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
             componentSource(desc.swizzle.b, 2), componentSource(desc.swizzle.a, 3));
 
     const bool mipmapped = shape.levels > 1 && !texture.depth && !isCompressed(shape.format) &&
-                           shape.format != TextureFormat::R32F;
+                           mipmappable(shape.format);
     D3D12_RESOURCE_DESC info{};
     info.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     info.Width = shape.width;
@@ -287,10 +295,10 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COPY_DEST;
     if (!upload)
-        state = texture.depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE
-                              : D3D12_RESOURCE_STATE_RENDER_TARGET;
-    if (!check(m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &info, state,
-                                                 nullptr, IID_PPV_ARGS(&texture.resource)),
+        state =
+            texture.depth ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET;
+    if (!check(m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &info, state, nullptr,
+                                                 IID_PPV_ARGS(&texture.resource)),
                "CreateCommittedResource"))
         return {};
     createViews(texture);
@@ -319,8 +327,8 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
                     const uint32_t height = mipSize(shape.height, level);
                     size = alignUp(size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
                     placed.push_back(footprint(shape, width, height, size));
-                    size += size_t{placed.back().Footprint.RowPitch} *
-                            blockRows(shape.format, height);
+                    size +=
+                        size_t{placed.back().Footprint.RowPitch} * blockRows(shape.format, height);
                 }
             }
             const ComPtr<ID3D12Resource> staging =
@@ -332,15 +340,14 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
             const std::byte* source = desc.data.empty() ? nullptr : desc.data.data();
             size_t index = 0;
             for (uint32_t level = 0; level < levels; ++level) {
-                const size_t rowBytes =
-                    textureBytes(shape.format, mipSize(shape.width, level), 1);
+                const size_t rowBytes = textureBytes(shape.format, mipSize(shape.width, level), 1);
                 const uint32_t rows = blockRows(shape.format, mipSize(shape.height, level));
                 for (uint32_t layer = 0; layer < shape.layers; ++layer, ++index) {
                     writeRows(static_cast<std::byte*>(mapped) + placed[index].Offset,
                               placed[index].Footprint.RowPitch, source, rowBytes, rows);
                     if (source) source += rowBytes * rows;
-                    const auto to = subresourceLocation(texture.resource.Get(),
-                                                        level + layer * shape.levels);
+                    const auto to =
+                        subresourceLocation(texture.resource.Get(), level + layer * shape.levels);
                     const auto from = bufferLocation(staging.Get(), placed[index]);
                     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
                 }
@@ -393,8 +400,7 @@ bool D3D12Device::updateTexture(TextureHandle texture, const TextureRegion& regi
     const size_t rowBytes = textureBytes(target.shape.format, region.width, 1);
     const uint32_t rows = blockRows(target.shape.format, region.height);
     size_t offset = 0;
-    const BufferSlice slice =
-        reserveStaging(size_t{placed.Footprint.RowPitch} * rows, offset);
+    const BufferSlice slice = reserveStaging(size_t{placed.Footprint.RowPitch} * rows, offset);
     if (!slice) return false;
     const Buffer& staging = m_buffers.at(slice.buffer.id);
     placed.Offset = offset;
@@ -430,8 +436,7 @@ ID3D12PipelineState* D3D12Device::blitPipeline(DXGI_FORMAT format) {
     info.RTVFormats[0] = format;
 
     ComPtr<ID3D12PipelineState> state;
-    if (!check(m_device->CreateGraphicsPipelineState(&info, IID_PPV_ARGS(&state)),
-               "blit pipeline"))
+    if (!check(m_device->CreateGraphicsPipelineState(&info, IID_PPV_ARGS(&state)), "blit pipeline"))
         return nullptr;
     return m_blitPipelines.emplace(format, std::move(state)).first->second.Get();
 }
@@ -466,9 +471,12 @@ bool D3D12Device::drawBlit(ID3D12GraphicsCommandList* list, GpuDescriptors& view
                                         0);
     list->SetGraphicsRootDescriptorTable(1, table.gpu);
     list->OMSetRenderTargets(1, &target, FALSE, nullptr);
-    const D3D12_VIEWPORT viewport{static_cast<float>(area.x),     static_cast<float>(area.y),
-                                  static_cast<float>(area.width), static_cast<float>(area.height),
-                                  0.0f,                           1.0f};
+    const D3D12_VIEWPORT viewport{static_cast<float>(area.x),
+                                  static_cast<float>(area.y),
+                                  static_cast<float>(area.width),
+                                  static_cast<float>(area.height),
+                                  0.0f,
+                                  1.0f};
     const D3D12_RECT scissor{area.x, area.y, area.x + static_cast<LONG>(area.width),
                              area.y + static_cast<LONG>(area.height)};
     list->RSSetViewports(1, &viewport);
@@ -492,16 +500,16 @@ bool D3D12Device::recordMipmaps(ID3D12GraphicsCommandList* list, GpuDescriptors&
             target.Texture2DArray.ArraySize = 1;
             m_device->CreateRenderTargetView(texture.resource.Get(), &target, m_scratchRtv);
 
-            transition(list, texture.resource.Get(), kSampled,
-                       D3D12_RESOURCE_STATE_RENDER_TARGET, subresource);
+            transition(list, texture.resource.Get(), kSampled, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       subresource);
             const BlitSource source{texture.resource.Get(), viewFormat(shape.format),
                                     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, level - 1, layer};
-            const bool drawn = drawBlit(
-                list, views, source, m_scratchRtv, viewFormat(shape.format),
-                {0, 0, mipSize(shape.width, level), mipSize(shape.height, level)},
-                {0.0f, 0.0f, 1.0f, 1.0f}, true);
-            transition(list, texture.resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-                       kSampled, subresource);
+            const bool drawn =
+                drawBlit(list, views, source, m_scratchRtv, viewFormat(shape.format),
+                         {0, 0, mipSize(shape.width, level), mipSize(shape.height, level)},
+                         {0.0f, 0.0f, 1.0f, 1.0f}, true);
+            transition(list, texture.resource.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, kSampled,
+                       subresource);
             if (!drawn) return false;
         }
     }
@@ -517,7 +525,7 @@ bool D3D12Device::generateMipmaps(TextureHandle texture) {
     }
     const TextureShape& shape = found->second.shape;
     if (shape.levels < 2 || found->second.depth || isCompressed(shape.format) ||
-        shape.format == TextureFormat::R32F) {
+        !mipmappable(shape.format)) {
         logging::error("d3d12", "mipmaps cannot be generated for this texture");
         return false;
     }
@@ -599,7 +607,7 @@ bool D3D12Device::blit(const BlitDesc& desc) {
         area[3] = -area[3];
     }
 
-    const bool linear = desc.filter == Filter::Linear && input.shape.format != TextureFormat::R32F;
+    const bool linear = desc.filter == Filter::Linear && isFilterable(input.shape.format);
     const BlitSource sample{pixels, viewFormat(input.shape.format), input.mapping, 0, 0};
     if (window)
         return drawBlit(m_list.Get(), m_frames[m_frameIndex].views, sample,
@@ -625,10 +633,9 @@ bool D3D12Device::recordReadback(ID3D12GraphicsCommandList* list, const Texture&
         const uint32_t height = texture.depth ? shape.height : area.height;
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT entry{};
         entry.Offset = alignUp(size, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
-        entry.Footprint = {texture.depth ? DXGI_FORMAT_R32_TYPELESS : viewFormat(shape.format),
-                           width, height, 1,
-                           static_cast<UINT>(alignUp(size_t{width} * pixel,
-                                                     D3D12_TEXTURE_DATA_PITCH_ALIGNMENT))};
+        entry.Footprint = {
+            texture.depth ? DXGI_FORMAT_R32_TYPELESS : viewFormat(shape.format), width, height, 1,
+            static_cast<UINT>(alignUp(size_t{width} * pixel, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT))};
         const size_t skip = texture.depth
                                 ? size_t{entry.Footprint.RowPitch} * static_cast<size_t>(area.y) +
                                       static_cast<size_t>(area.x) * pixel
@@ -726,8 +733,7 @@ ReadbackHandle D3D12Device::readback(TextureHandle texture, std::span<const Rect
     return {id};
 }
 
-ReadbackStatus D3D12Device::collectReadback(ReadbackHandle readback,
-                                            std::span<std::byte> pixels) {
+ReadbackStatus D3D12Device::collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) {
     const std::lock_guard lock(m_mutex);
     const auto found = m_readbacks.find(readback.id);
     if (found == m_readbacks.end() || pixels.size() != found->second.size) {

@@ -50,8 +50,7 @@ PipelineHandle OpenGLDevice::createPipeline(const PipelineDesc& desc) {
 }
 
 void OpenGLDevice::writeTimestamp(std::optional<uint32_t> query) {
-    if (query && m_hasTimers)
-        m_gl.QueryCounter(m_queries[m_frameIndex][*query], GL_TIMESTAMP);
+    if (query && m_hasTimers) m_gl.QueryCounter(m_queries[m_frameIndex][*query], GL_TIMESTAMP);
 }
 
 void OpenGLDevice::createTimers() {
@@ -84,8 +83,7 @@ void OpenGLDevice::beginTiming() {
 
 void OpenGLDevice::emitPushGroup(const char* name) {
     writeTimestamp(m_spans[m_frameIndex].open(name));
-    if (m_hasDebug)
-        m_gl.PushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, labelLength(name), name);
+    if (m_hasDebug) m_gl.PushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, labelLength(name), name);
 }
 
 void OpenGLDevice::emitPopGroup() {

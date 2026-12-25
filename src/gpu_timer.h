@@ -40,8 +40,7 @@ public:
 
     uint32_t queries() const { return static_cast<uint32_t>(m_spans.size()) * 2; }
 
-    std::vector<GpuTiming> read(std::span<const uint64_t> ticks,
-                                double millisecondsPerTick) const {
+    std::vector<GpuTiming> read(std::span<const uint64_t> ticks, double millisecondsPerTick) const {
         std::vector<GpuTiming> result;
         for (size_t i = 0; i < m_spans.size() && i * 2 + 1 < ticks.size(); ++i) {
             const uint64_t start = ticks[i * 2];

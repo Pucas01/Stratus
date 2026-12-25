@@ -55,7 +55,7 @@ bool insideLayout(const spirv_cross::Compiler& compiler,
 
 } // namespace
 
-bool translate(const ShaderDesc& desc, bool ios, Translation& translation) {
+bool translate(const ShaderDesc& desc, bool ios, uint32_t textureSlots, Translation& translation) {
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
     std::memcpy(words.data(), desc.code.data(), desc.code.size());
 
@@ -73,7 +73,7 @@ bool translate(const ShaderDesc& desc, bool ios, Translation& translation) {
         compiler.set_msl_options(options);
 
         const spirv_cross::ShaderResources resources = compiler.get_shader_resources();
-        if (!insideLayout(compiler, resources.separate_images, kTextureSet, kMaxTextureSlots) ||
+        if (!insideLayout(compiler, resources.separate_images, kTextureSet, textureSlots) ||
             !insideLayout(compiler, resources.separate_samplers, kSamplerSet, kMaxSamplerSlots) ||
             !insideLayout(compiler, resources.storage_buffers, kBufferSet, kMaxBufferSlots) ||
             !insideLayout(compiler, resources.uniform_buffers, kUniformSet, kMaxUniformSlots))

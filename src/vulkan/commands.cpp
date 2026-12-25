@@ -503,7 +503,8 @@ void VulkanDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ
     std::vector<const Texture*> written;
     for (const uint32_t id : m_boundStorage) {
         const auto found = m_textures.find(id);
-        if (found == m_textures.end() || std::ranges::find(written, &found->second) != written.end())
+        if (found == m_textures.end() ||
+            std::ranges::find(written, &found->second) != written.end())
             continue;
         written.push_back(&found->second);
     }
@@ -581,8 +582,7 @@ bool VulkanDevice::endFrame() {
         submit.pSignalSemaphoreInfos = &signal;
     }
     const std::lock_guard queue(m_queueMutex);
-    if (!check(watch(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence)),
-               "vkQueueSubmit2")) {
+    if (!check(watch(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence)), "vkQueueSubmit2")) {
         markLost();
         return false;
     }

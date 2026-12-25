@@ -293,6 +293,7 @@ if(STRATUS_BUILD_EXAMPLES)
     stratus_add_shader(texture_test tests/targets.hlsl ps_6_0 psTwo test_two.frag.spv)
     stratus_add_shader(texture_test tests/compute.hlsl cs_6_0 csFill test_compute.comp.spv)
     stratus_add_shader(texture_test tests/compute.hlsl cs_6_0 csSum test_compute.sum.spv)
+    stratus_add_shader(texture_test tests/compute.hlsl cs_6_0 csSlots test_compute.slots.spv)
     stratus_add_shader(texture_test tests/compute.hlsl vs_6_0 vsMain test_compute.vert.spv)
     stratus_add_shader(texture_test tests/compute.hlsl ps_6_0 psMain test_compute.frag.spv)
 

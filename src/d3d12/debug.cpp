@@ -75,8 +75,7 @@ bool D3D12Device::createTimers() {
         if (!check(m_device->CreateQueryHeap(&info, IID_PPV_ARGS(&m_queryHeaps[frame])),
                    "CreateQueryHeap"))
             return false;
-        m_queryResults[frame] = allocate(D3D12_HEAP_TYPE_READBACK,
-                                         kTimerQueries * sizeof(uint64_t),
+        m_queryResults[frame] = allocate(D3D12_HEAP_TYPE_READBACK, kTimerQueries * sizeof(uint64_t),
                                          D3D12_RESOURCE_STATE_COPY_DEST);
         if (!m_queryResults[frame]) return false;
     }
@@ -90,8 +89,8 @@ void D3D12Device::beginTiming() {
     const D3D12_RANGE range{0, count * sizeof(uint64_t)};
     void* mapped = nullptr;
     if (count && SUCCEEDED(m_queryResults[m_frameIndex]->Map(0, &range, &mapped))) {
-        m_timings = spans.read({static_cast<const uint64_t*>(mapped), count},
-                               m_millisecondsPerTick);
+        m_timings =
+            spans.read({static_cast<const uint64_t*>(mapped), count}, m_millisecondsPerTick);
         const D3D12_RANGE none{0, 0};
         m_queryResults[m_frameIndex]->Unmap(0, &none);
     }
@@ -138,8 +137,8 @@ MemoryStats D3D12Device::memoryStats() {
         stats.textureBytes +=
             textureDataBytes(texture.shape, texture.shape.levels) * texture.shape.samples;
     DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-    if (m_adapter && SUCCEEDED(m_adapter->QueryVideoMemoryInfo(
-                         0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+    if (m_adapter &&
+        SUCCEEDED(m_adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
         stats.usedBytes = info.CurrentUsage;
         stats.budgetBytes = info.Budget;
     }

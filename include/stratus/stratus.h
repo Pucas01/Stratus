@@ -3,13 +3,13 @@
 /// @file stratus.h
 /// @brief Devices, resources and command recording.
 
-#include <vector>
-#include <string>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 /// @brief Graphics library over Vulkan, Metal, OpenGL and OpenGL ES.
 namespace stratus {
@@ -82,6 +82,12 @@ enum class TextureFormat {
     R32F,
     RG16F,
     Depth32F,
+    /// Sampled or storage only.
+    R32Uint,
+    RG32F,
+    RGBA32F,
+    /// Sampled or storage only.
+    R16Snorm,
 };
 
 /// @brief Source of one channel when a texture is sampled.
@@ -226,14 +232,14 @@ inline constexpr uint32_t kMaxVertexAttributes = 16;
 inline constexpr uint32_t kStorageOffsetAlignment = 256;
 /// @brief Largest block CommandList::setConstants accepts.
 inline constexpr uint32_t kMaxConstantBytes = 128;
-/// @brief Texture binding slots.
-inline constexpr uint32_t kMaxTextureSlots = 8;
+/// @brief Most texture binding slots a device can have. See DeviceLimits::textureSlots.
+inline constexpr uint32_t kMaxTextureSlots = 16;
 /// @brief Sampler binding slots.
 inline constexpr uint32_t kMaxSamplerSlots = 8;
 /// @brief Storage buffer binding slots.
 inline constexpr uint32_t kMaxBufferSlots = 4;
-/// @brief Storage texture binding slots.
-inline constexpr uint32_t kMaxStorageTextureSlots = 4;
+/// @brief Most storage texture binding slots. See DeviceLimits::storageTextureSlots.
+inline constexpr uint32_t kMaxStorageTextureSlots = 12;
 /// @brief Uniform buffer binding slots.
 inline constexpr uint32_t kMaxUniformSlots = 8;
 /// @brief Upper bound on the size of one uniform block. An adapter may allow less.
@@ -339,6 +345,10 @@ struct DeviceDesc {
     bool gpuTimings = false;
     /// folder for compiled shaders, used by D3D12.
     const char* cacheDirectory = nullptr;
+    /// Texture binding slots, from 1 to kMaxTextureSlots. Lower it if the app needs fewer.
+    uint32_t textureSlots = kMaxTextureSlots;
+    /// Storage texture binding slots, from 1 to kMaxStorageTextureSlots.
+    uint32_t storageTextureSlots = kMaxStorageTextureSlots;
 };
 
 /// @brief Options for Device::createBuffer.
@@ -590,6 +600,10 @@ public:
                                std::span<const std::byte> data) = 0;
     /// @brief Rebuilds the levels below the first. Call outside a render pass.
     virtual bool generateMipmaps(TextureHandle texture) = 0;
+    /// @brief Fills every level and layer of a storage texture. Call outside a render pass.
+    ///
+    /// For R32Uint the red channel is taken as a whole number.
+    virtual bool clearTexture(TextureHandle texture, Color value = {0.0f, 0.0f, 0.0f, 0.0f});
     /// @brief Copies one texture into another or into the window. Call outside a render pass.
     ///
     /// Depth is copied whole, between textures of one format and size.
@@ -623,6 +637,11 @@ struct DeviceLimits {
     uint32_t maxUniformBytes = 0;
     /// Highest SamplerDesc::maxAnisotropy. 1 means there is no anisotropic filtering.
     float maxAnisotropy = 1.0f;
+    /// Texture slots this device has. Less than DeviceDesc::textureSlots where the adapter
+    /// cannot give as many.
+    uint32_t textureSlots = 0;
+    /// Storage texture slots this device has. 0 without compute shaders.
+    uint32_t storageTextureSlots = 0;
 };
 
 /// @brief GPU time of one frame or debug group.
