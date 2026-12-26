@@ -230,6 +230,11 @@ void MetalDevice::waitIdle() {
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     commands->commit();
     commands->waitUntilCompleted();
+    if (m_gpuTimings && !m_recording) {
+        const uint32_t last = (m_frameIndex + kFramesInFlight - 1) % kFramesInFlight;
+        m_timings.clear();
+        resolveFrameTimers(last, m_submitted[last].get());
+    }
 }
 
 void MetalDevice::resize(uint32_t width, uint32_t height) {

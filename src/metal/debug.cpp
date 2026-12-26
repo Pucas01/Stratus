@@ -53,10 +53,13 @@ void MetalDevice::resolveFrameTimers(uint32_t frameIndex, MTL::CommandBuffer* pr
     if (!m_gpuTimings || !previous || previous->status() != MTL::CommandBufferStatusCompleted)
         return;
 
-    const double frameMilliseconds = (previous->GPUEndTime() - previous->GPUStartTime()) * 1e3;
+    const double start = previous->GPUStartTime();
+    const double end = previous->GPUEndTime();
+    if (!(start > 0 && end > start)) return;
+    const double frameMilliseconds = (end - start) * 1e3;
     const TimerSpans& spans = m_timerSpans[frameIndex];
     const uint32_t count = spans.queries();
-    if (!m_counterBuffers[frameIndex] || count == 0 || count > kTimerQueries) {
+    if (!m_counterBuffers[frameIndex] || count <= 2 || count > kTimerQueries) {
         const std::lock_guard lock(m_mutex);
         m_timings = {{"frame", 0, frameMilliseconds}};
         return;
