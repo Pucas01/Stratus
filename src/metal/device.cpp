@@ -47,6 +47,8 @@ bool MetalDevice::init(const DeviceDesc& desc) {
     if (!check(m_device.get(), nullptr, "there is no Metal device")) return false;
     m_adapterName = m_device->name()->utf8String();
     m_gpuTimings = desc.gpuTimings;
+    for (const uint32_t samples : {1u, 2u, 4u, 8u})
+        if (m_device->supportsTextureSampleCount(samples)) m_sampleCounts |= samples;
     const uint32_t side = m_device->supportsFamily(MTL::GPUFamilyApple3) ||
                                   m_device->supportsFamily(MTL::GPUFamilyMac2)
                               ? 16384
