@@ -191,7 +191,6 @@ bool MetalDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
 
 BufferSlice MetalDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
     const std::lock_guard lock(m_mutex);
-    const AutoreleasePool pool;
     if (!m_recording || data.empty()) {
         logging::error("metal", "transient data needs a frame and at least one byte");
         return {};
@@ -199,6 +198,7 @@ BufferSlice MetalDevice::writeTransient(std::span<const std::byte> data, BufferU
     const size_t padding = usage == BufferUsage::Uniform ? kMaxUniformBytes : 0;
     const BufferSlice slice =
         m_transient[m_frameIndex].reserve(usage, data.size(), [&](size_t capacity) {
+            const AutoreleasePool pool;
             return allocateBuffer(capacity + padding, usage, true, MTL::ResourceStorageModeShared);
         });
     if (!slice) return {};
@@ -285,7 +285,7 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
 
     Pipeline pipeline;
     if (!resolvePipelineLayout(desc, "metal", pipeline.layout)) return {};
-    if (!validSamples(desc.samples, sampleCounts(), "metal")) return {};
+    if (!validSamples(desc.samples, m_sampleCounts, "metal")) return {};
     if (!validVertexLayout(desc)) {
         logging::error("metal", "pipeline vertex layout is invalid");
         return {};

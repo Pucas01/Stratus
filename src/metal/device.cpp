@@ -47,6 +47,8 @@ bool MetalDevice::init(const DeviceDesc& desc) {
     if (!check(m_device.get(), nullptr, "there is no Metal device")) return false;
     m_adapterName = m_device->name()->utf8String();
     m_gpuTimings = desc.gpuTimings;
+    for (const uint32_t samples : {1u, 2u, 4u, 8u})
+        if (m_device->supportsTextureSampleCount(samples)) m_sampleCounts |= samples;
     const uint32_t side = m_device->supportsFamily(MTL::GPUFamilyApple3) ||
                                   m_device->supportsFamily(MTL::GPUFamilyMac2)
                               ? 16384
@@ -228,6 +230,11 @@ void MetalDevice::waitIdle() {
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     commands->commit();
     commands->waitUntilCompleted();
+    if (m_gpuTimings && !m_recording) {
+        const uint32_t last = (m_frameIndex + kFramesInFlight - 1) % kFramesInFlight;
+        m_timings.clear();
+        resolveFrameTimers(last, m_submitted[last].get());
+    }
 }
 
 void MetalDevice::resize(uint32_t width, uint32_t height) {

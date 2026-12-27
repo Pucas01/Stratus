@@ -202,7 +202,7 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
         logging::error("metal", "texture format is not supported by this adapter");
         return {};
     }
-    if (!validSamples(shape.samples, sampleCounts(), "metal")) return {};
+    if (!validSamples(shape.samples, m_sampleCounts, "metal")) return {};
     if (desc.storage &&
         (desc.type == TextureType::Cube || shape.samples > 1 || !supportsStorage(shape.format))) {
         logging::error("metal", "this texture cannot be used as a storage texture");

@@ -212,21 +212,21 @@ private:
         uint32_t samplers = 0;
         uint32_t storageBuffers = 0;
         uint32_t uniformBuffers = 0;
-        bool constants = false;
+        uint32_t boundConstantBytes = 0;
 
         void markAll() {
             textures = ~0u;
             samplers = ~0u;
             storageBuffers = ~0u;
             uniformBuffers = ~0u;
-            constants = true;
+            boundConstantBytes = 0;
         }
 
         bool anyFor(const ResourceMask& used) const {
             return (textures & used.textures) != 0 || (samplers & used.samplers) != 0 ||
                    (storageBuffers & used.storageBuffers) != 0 ||
                    (uniformBuffers & used.uniformBuffers) != 0 ||
-                   (constants && used.constantBytes != 0);
+                   used.constantBytes > boundConstantBytes;
         }
 
         ResourceMask take(const ResourceMask& used) {
@@ -235,13 +235,13 @@ private:
                 .samplers = samplers & used.samplers,
                 .storageBuffers = storageBuffers & used.storageBuffers,
                 .uniformBuffers = uniformBuffers & used.uniformBuffers,
-                .constantBytes = constants ? used.constantBytes : 0,
+                .constantBytes = used.constantBytes > boundConstantBytes ? used.constantBytes : 0,
             };
             textures &= ~used.textures;
             samplers &= ~used.samplers;
             storageBuffers &= ~used.storageBuffers;
             uniformBuffers &= ~used.uniformBuffers;
-            if (used.constantBytes > 0) constants = false;
+            if (active.constantBytes) boundConstantBytes = active.constantBytes;
             return active;
         }
     };
@@ -273,7 +273,6 @@ private:
     template <typename Descriptor> void recordArchive(Descriptor* descriptor);
     void watch(MTL::CommandBuffer* commands, const char* what);
     bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait = false);
-    uint32_t sampleCounts() const;
     bool clearSamples(MTL::Texture* texture);
     MTL::Texture* resolveSamples(Texture& texture);
     void attachResolve(MTL::RenderPassColorAttachmentDescriptor* color, TextureHandle target,
@@ -351,6 +350,7 @@ private:
     std::vector<GpuTiming> m_timings;
     bool m_gpuTimings = false;
     DeviceLimits m_limits;
+    uint32_t m_sampleCounts = 0;
     bool m_recording = false;
     std::shared_ptr<std::atomic<bool>> m_lost = std::make_shared<std::atomic<bool>>(false);
 
@@ -374,6 +374,8 @@ private:
     uint32_t m_computePipeline = 0;
     const Pipeline* m_activePipeline = nullptr;
     bool m_pipelineMatchesPass = false;
+    std::array<MTL::Buffer*, kConstantBufferIndex> m_encodedVertexBuffers{};
+    std::array<MTL::Buffer*, kConstantBufferIndex> m_encodedFragmentBuffers{};
     std::array<BufferBinding, kMaxVertexBuffers> m_vertexBuffers{};
     uint32_t m_vertexSlots = 0;
     BufferBinding m_indexBuffer{};
@@ -386,7 +388,6 @@ private:
     std::array<StorageBinding, kMaxStorageTextureSlots> m_boundStorageTextures{};
     uint32_t m_boundScene = 0;
     std::array<std::byte, kMaxConstantBytes> m_constants{};
-    size_t m_constantSize = 0;
 
     DirtyMask m_dirtyVertex;
     DirtyMask m_dirtyFragment;

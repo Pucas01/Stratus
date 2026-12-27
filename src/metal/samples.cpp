@@ -4,16 +4,8 @@
 
 namespace stratus::metal {
 
-uint32_t MetalDevice::sampleCounts() const {
-    const AutoreleasePool pool;
-    uint32_t supported = 0;
-    for (const uint32_t samples : {1u, 2u, 4u, 8u})
-        if (m_device->supportsTextureSampleCount(samples)) supported |= samples;
-    return supported;
-}
-
 uint32_t MetalDevice::maxSamples() const {
-    return std::bit_floor(sampleCounts());
+    return std::bit_floor(m_sampleCounts);
 }
 
 bool MetalDevice::clearSamples(MTL::Texture* texture) {

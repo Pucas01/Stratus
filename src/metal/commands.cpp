@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <utility>
 
 namespace stratus::metal {
 namespace {
@@ -99,7 +100,6 @@ CommandList* MetalDevice::beginFrame() {
     m_vertexBuffers.fill({});
     m_indexBuffer = {};
     m_constants = {};
-    m_constantSize = 0;
     resetBindings();
     m_transient[m_frameIndex].reset();
     m_staging[m_frameIndex].reset();
@@ -257,6 +257,8 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
     m_hasViewport = false;
     m_hasScissor = false;
     m_hasStencilReference = false;
+    m_encodedVertexBuffers.fill(nullptr);
+    m_encodedFragmentBuffers.fill(nullptr);
     m_dirtyVertex.markAll();
     m_dirtyFragment.markAll();
     m_dirtyVertexBuffers = ~0u;
@@ -342,6 +344,7 @@ void MetalDevice::setPipeline(PipelineHandle pipeline) {
         return;
     }
     if (!m_encoder) return;
+    const Pipeline* previous = m_pipelineMatchesPass ? m_activePipeline : nullptr;
     m_pipeline = pipeline.id;
     m_activePipeline = state;
     m_pipelineMatchesPass = state->layout == m_passLayout;
@@ -351,20 +354,24 @@ void MetalDevice::setPipeline(PipelineHandle pipeline) {
     }
     m_encoder->setRenderPipelineState(state->state.get());
     m_encoder->setDepthStencilState(state->depthStencil.get());
-    m_encoder->setCullMode(state->cull);
-    m_encoder->setTriangleFillMode(state->fill);
-    m_encoder->setDepthClipMode(state->depthClip);
-    m_encoder->setDepthBias(state->depthBias, state->slopeBias, 0.0f);
+    if (!previous || previous->cull != state->cull)
+        m_encoder->setCullMode(state->cull);
+    if (!previous || previous->fill != state->fill)
+        m_encoder->setTriangleFillMode(state->fill);
+    if (!previous || previous->depthClip != state->depthClip)
+        m_encoder->setDepthClipMode(state->depthClip);
+    if (!previous || previous->depthBias != state->depthBias ||
+        previous->slopeBias != state->slopeBias)
+        m_encoder->setDepthBias(state->depthBias, state->slopeBias, 0.0f);
 }
 
 void MetalDevice::setConstants(std::span<const std::byte> data) {
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
     std::memcpy(m_constants.data(), data.data(), data.size());
-    m_constantSize = data.size();
-    m_dirtyVertex.constants = true;
-    m_dirtyFragment.constants = true;
-    m_dirtyCompute.constants = true;
+    m_dirtyVertex.boundConstantBytes = 0;
+    m_dirtyFragment.boundConstantBytes = 0;
+    m_dirtyCompute.boundConstantBytes = 0;
 }
 
 void MetalDevice::setTexture(uint32_t slot, TextureHandle texture) {
@@ -516,11 +523,8 @@ void MetalDevice::bindResources(const ResourceMask& mask, bool checkTargets,
         setBuffer(binding.handle ? binding.handle : m_defaultUniformHandle,
                   binding.handle ? binding.offset : 0, kUniformBufferBase + slot);
     });
-    if (mask.constantBytes > 0) {
-        const size_t bytes =
-            std::min<size_t>(std::max<size_t>(m_constantSize, mask.constantBytes), m_constants.size());
-        setBytes(m_constants.data(), bytes, kConstantBufferIndex);
-    }
+    if (mask.constantBytes)
+        setBytes(m_constants.data(), mask.constantBytes, kConstantBufferIndex);
 }
 
 void MetalDevice::flushBindings(const Pipeline& pipeline) {
@@ -530,6 +534,12 @@ void MetalDevice::flushBindings(const Pipeline& pipeline) {
         return;
 
     MTL::RenderCommandEncoder* encoder = m_encoder.get();
+    const auto bindVertexBuffer = [&](MTL::Buffer* buffer, NS::UInteger offset, uint32_t index) {
+        if (std::exchange(m_encodedVertexBuffers[index], buffer) == buffer)
+            encoder->setVertexBufferOffset(offset, index);
+        else
+            encoder->setVertexBuffer(buffer, offset, index);
+    };
 
     if (m_dirtyVertex.anyFor(pipeline.vertexMask)) {
         bindResources(
@@ -538,9 +548,7 @@ void MetalDevice::flushBindings(const Pipeline& pipeline) {
             [&](MTL::SamplerState* sampler, uint32_t slot) {
                 encoder->setVertexSamplerState(sampler, slot);
             },
-            [&](MTL::Buffer* buffer, NS::UInteger offset, uint32_t index) {
-                encoder->setVertexBuffer(buffer, offset, index);
-            },
+            bindVertexBuffer,
             [&](const void* bytes, size_t size, uint32_t index) {
                 encoder->setVertexBytes(bytes, size, index);
             });
@@ -549,7 +557,7 @@ void MetalDevice::flushBindings(const Pipeline& pipeline) {
     forEachBit(m_dirtyVertexBuffers & pipeline.vertexSlots, [&](uint32_t slot) {
         const BufferBinding& binding = m_vertexBuffers[slot];
         if ((m_vertexSlots & (1u << slot)) && binding.handle)
-            encoder->setVertexBuffer(binding.handle, binding.offset, kVertexBufferBase + slot);
+            bindVertexBuffer(binding.handle, binding.offset, kVertexBufferBase + slot);
     });
     m_dirtyVertexBuffers &= ~pipeline.vertexSlots;
 
@@ -563,7 +571,10 @@ void MetalDevice::flushBindings(const Pipeline& pipeline) {
                 encoder->setFragmentSamplerState(sampler, slot);
             },
             [&](MTL::Buffer* buffer, NS::UInteger offset, uint32_t index) {
-                encoder->setFragmentBuffer(buffer, offset, index);
+                if (std::exchange(m_encodedFragmentBuffers[index], buffer) == buffer)
+                    encoder->setFragmentBufferOffset(offset, index);
+                else
+                    encoder->setFragmentBuffer(buffer, offset, index);
             },
             [&](const void* bytes, size_t size, uint32_t index) {
                 encoder->setFragmentBytes(bytes, size, index);
