@@ -262,6 +262,7 @@ bool VulkanDevice::createFrames() {
 
 VulkanDevice::~VulkanDevice() {
     if (m_device.device) {
+        flushUploads();
         vkDeviceWaitIdle(m_device.device);
         collectUploads();
         for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
@@ -291,7 +292,10 @@ VulkanDevice::~VulkanDevice() {
         m_scenes.forEach([this](Scene& scene) { destroyScene(scene); });
         m_samplers.forEach(
             [this](VkSampler sampler) { vkDestroySampler(m_device.device, sampler, nullptr); });
-        vkDestroyPipelineLayout(m_device.device, m_pipelineLayout, nullptr);
+        for (VkPipelineLayout layout : m_pipelineLayouts)
+            vkDestroyPipelineLayout(m_device.device, layout, nullptr);
+        for (VkDescriptorSetLayout layout : m_uniformLayouts)
+            vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
         for (VkDescriptorSetLayout layout : m_setLayouts)
             vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
         for (VkQueryPool pool : m_queryPools)
@@ -330,6 +334,7 @@ bool VulkanDevice::isLost() const {
 
 void VulkanDevice::waitIdle() {
     const std::lock_guard lock(m_mutex);
+    flushUploads();
     {
         const std::lock_guard queue(m_queueMutex);
         watch(vkDeviceWaitIdle(m_device.device));

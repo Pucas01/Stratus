@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace stratus::vulkan {
 
@@ -128,26 +129,58 @@ void VulkanDevice::collectUploads() {
 }
 
 bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record,
-                              std::function<void()> release, bool wait) {
-    collectUploads();
+                              std::function<void()> release, bool wait, size_t stagedBytes) {
+    constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
+    constexpr size_t kMaxPendingReleases = 512;
     const std::lock_guard upload(m_uploadMutex);
+    if (!m_pendingUploads) {
+        VkCommandBufferAllocateInfo allocateInfo{};
+        allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocateInfo.commandPool = m_uploadPool;
+        allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocateInfo.commandBufferCount = 1;
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (!check(vkAllocateCommandBuffers(m_device.device, &allocateInfo, &m_pendingUploads),
+                   "vkAllocateCommandBuffers") ||
+            !check(vkBeginCommandBuffer(m_pendingUploads, &beginInfo), "vkBeginCommandBuffer")) {
+            if (m_pendingUploads)
+                vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &m_pendingUploads);
+            m_pendingUploads = VK_NULL_HANDLE;
+            if (release) release();
+            return false;
+        }
+    }
+    record(m_pendingUploads);
+    if (release) m_pendingReleases.push_back(std::move(release));
+    m_pendingBytes += stagedBytes;
+    if (!wait && m_pendingBytes < kMaxPendingBytes &&
+        m_pendingReleases.size() < kMaxPendingReleases)
+        return true;
+    return submitPending(wait);
+}
+
+bool VulkanDevice::flushUploads(bool wait) {
+    const std::lock_guard upload(m_uploadMutex);
+    return submitPending(wait);
+}
+
+bool VulkanDevice::submitPending(bool wait) {
+    if (!m_pendingUploads) return true;
     Upload entry;
-    entry.release = std::move(release);
+    entry.commands = std::exchange(m_pendingUploads, VK_NULL_HANDLE);
+    entry.release = [releases = std::exchange(m_pendingReleases, {})] {
+        for (const std::function<void()>& release : releases)
+            release();
+    };
+    m_pendingBytes = 0;
     const auto discard = [&] {
-        if (entry.commands) vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &entry.commands);
+        vkFreeCommandBuffers(m_device.device, m_uploadPool, 1, &entry.commands);
         if (entry.fence) m_idleFences.push_back(entry.fence);
-        if (entry.release) entry.release();
+        entry.release();
         return false;
     };
-
-    VkCommandBufferAllocateInfo allocateInfo{};
-    allocateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    allocateInfo.commandPool = m_uploadPool;
-    allocateInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocateInfo.commandBufferCount = 1;
-    if (!check(vkAllocateCommandBuffers(m_device.device, &allocateInfo, &entry.commands),
-               "vkAllocateCommandBuffers"))
-        return discard();
 
     if (!m_idleFences.empty()) {
         entry.fence = m_idleFences.back();
@@ -162,12 +195,6 @@ bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record
             return discard();
     }
 
-    VkCommandBufferBeginInfo beginInfo{};
-    beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (!check(vkBeginCommandBuffer(entry.commands, &beginInfo), "vkBeginCommandBuffer"))
-        return discard();
-    record(entry.commands);
     if (!check(vkEndCommandBuffer(entry.commands), "vkEndCommandBuffer")) return discard();
 
     VkCommandBufferSubmitInfo commandInfo{};
@@ -193,6 +220,8 @@ bool VulkanDevice::submitOnce(const std::function<void(VkCommandBuffer)>& record
 
 bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, VmaAllocation stagingAllocation,
                                  const TextureShape& shape, bool generate) {
+    VmaAllocationInfo staged{};
+    vmaGetAllocationInfo(m_allocator, stagingAllocation, &staged);
     const auto record = [&](VkCommandBuffer commands) {
         transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_UNDEFINED,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
@@ -215,9 +244,12 @@ bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, VmaAllocation 
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
                    shape.levels);
     };
-    return submitOnce(record, [this, staging, stagingAllocation] {
-        vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
-    });
+    return submitOnce(
+        record,
+        [this, staging, stagingAllocation] {
+            vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
+        },
+        false, staged.size);
 }
 
 bool VulkanDevice::clearTexture(TextureHandle texture, Color value) {
@@ -674,7 +706,8 @@ TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
 
     VmaAllocationCreateInfo stagingAllocationInfo{};
     stagingAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
-    stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+    stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                  VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
     const std::vector<std::byte> zeros(desc.data.empty() ? expected : 0);
     const std::span<const std::byte> source = desc.data.empty() ? std::span(zeros) : desc.data;

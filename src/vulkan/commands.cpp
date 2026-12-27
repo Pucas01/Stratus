@@ -409,12 +409,16 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
     }
     vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       found->handle);
+    if (m_uniformCount != found->uniformSlots) {
+        m_uniformCount = found->uniformSlots;
+        m_rebindUniforms = true;
+    }
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
-    vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayout, kConstantStages, 0,
+    vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayouts.back(), kConstantStages, 0,
                        static_cast<uint32_t>(data.size()), data.data());
 }
 
@@ -570,6 +574,8 @@ bool VulkanDevice::endFrame() {
         submit.signalSemaphoreInfoCount = 1;
         submit.pSignalSemaphoreInfos = &signal;
     }
+    flushUploads();
+    collectUploads();
     const std::lock_guard queue(m_queueMutex);
     if (!check(watch(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence)), "vkQueueSubmit2")) {
         markLost();

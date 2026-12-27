@@ -84,7 +84,7 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
     VmaAllocationCreateInfo allocationInfo{};
     allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
     allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
-    if (transient) allocationInfo.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    allocationInfo.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
     Buffer buffer;
     buffer.usage = usage;
@@ -96,6 +96,9 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
                "vmaCreateBuffer"))
         return {};
     buffer.mapped = static_cast<std::byte*>(allocated.pMappedData);
+    VkMemoryPropertyFlags properties = 0;
+    vmaGetAllocationMemoryProperties(m_allocator, buffer.allocation, &properties);
+    buffer.coherent = (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 
     return {m_buffers.insert(std::move(buffer))};
 }
@@ -146,7 +149,8 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
     if (!slice) return {};
     const Buffer& buffer = *m_buffers.find(slice.buffer.id);
     std::memcpy(buffer.mapped + slice.offset, data.data(), data.size());
-    if (!check(vmaFlushAllocation(m_allocator, buffer.allocation, slice.offset, data.size()),
+    if (!buffer.coherent &&
+        !check(vmaFlushAllocation(m_allocator, buffer.allocation, slice.offset, data.size()),
                "vmaFlushAllocation"))
         return {};
     return slice;
@@ -169,14 +173,15 @@ ShaderHandle VulkanDevice::createShader(const ShaderDesc& desc) {
     std::vector<uint32_t> words(desc.code.size() / sizeof(uint32_t));
     std::memcpy(words.data(), desc.code.data(), desc.code.size());
     bool tracesRays = false;
-    if (!insideSlots(words, tracesRays)) return {};
+    uint32_t uniformSlots = 1;
+    if (!insideSlots(words, tracesRays, uniformSlots)) return {};
 
     VkShaderModuleCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     info.codeSize = desc.code.size();
     info.pCode = words.data();
 
-    Shader shader{VK_NULL_HANDLE, desc.stage, desc.entryPoint, tracesRays};
+    Shader shader{VK_NULL_HANDLE, desc.stage, desc.entryPoint, tracesRays, uniformSlots};
     if (!check(vkCreateShaderModule(m_device.device, &info, nullptr, &shader.module),
                "vkCreateShaderModule"))
         return {};
@@ -347,7 +352,9 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
     info.pColorBlendState = &blend;
     info.pDepthStencilState = &depthStencil;
     info.pDynamicState = &dynamic;
-    info.layout = m_pipelineLayout;
+    const uint32_t uniformSlots =
+        std::max(vertexShader.uniformSlots, fragmentShader.uniformSlots);
+    info.layout = m_pipelineLayouts[uniformSlots - 1];
 
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (!check(vkCreateGraphicsPipelines(m_device.device, VK_NULL_HANDLE, 1, &info, nullptr,
@@ -356,7 +363,7 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
         return {};
 
     lock.lock();
-    return {m_pipelines.insert(Pipeline{pipeline, layout, vertexSlots(desc)})};
+    return {m_pipelines.insert(Pipeline{pipeline, layout, vertexSlots(desc), false, false, uniformSlots})};
 }
 
 PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc) {
@@ -376,7 +383,7 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
     info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     info.stage.module = shader.module;
     info.stage.pName = shader.entryPoint.c_str();
-    info.layout = m_pipelineLayout;
+    info.layout = m_pipelineLayouts[shader.uniformSlots - 1];
 
     VkPipeline pipeline = VK_NULL_HANDLE;
     if (!check(
@@ -385,7 +392,7 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
         return {};
 
     lock.lock();
-    return {m_pipelines.insert(Pipeline{pipeline, {}, 0, true, shader.tracesRays})};
+    return {m_pipelines.insert(Pipeline{pipeline, {}, 0, true, shader.tracesRays, shader.uniformSlots})};
 }
 
 void VulkanDevice::destroy(ShaderHandle shader) {
