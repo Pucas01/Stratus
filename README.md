@@ -2,12 +2,13 @@
   <img src="assets/logo.svg" alt="Stratus" width="480">
 </h1>
 
-Stratus is a small C++20 graphics library.
+Stratus is a small, blazingly fast C++20 graphics library.
 
 ### Why use stratus
 
 Use it if you want to control how things get drawn without writing raw Vulkan (fair) or/and need runtime shaders (optional).
 
+- **Speed.** Its fast.
 - **Control.** You set up your own pipelines, render passes and binding slots.
 - **Runtime shaders.** Hand [Slang](https://github.com/shader-slang/slang) or HLSL to `ShaderCompiler::compile` at runtime and use that on any backend.
 - **Less boilerplate.** Stratus deals with the swapchain, memory, image layouts and barriers.
