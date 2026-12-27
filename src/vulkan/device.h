@@ -403,6 +403,7 @@ private:
     std::array<uint32_t, kMaxUniformSlots> m_boundUniforms{};
     std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
     std::array<bool, kMaxUniformSlots> m_uniformDynamic{};
+    std::array<size_t, kMaxUniformSlots> m_uniformSizes{};
     size_t m_maxUniformRange = 0;
     uint32_t m_dirty = 0;
     std::array<uint32_t, kMaxUniformSlots> m_dynamicOffsets{};

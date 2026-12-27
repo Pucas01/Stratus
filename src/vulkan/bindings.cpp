@@ -97,16 +97,15 @@ bool VulkanDevice::createLayouts() {
     std::ranges::copy(m_setLayouts, setLayouts.begin());
     std::vector<VkDescriptorSetLayoutBinding> uniforms;
     for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
-        uniforms.push_back(
-            {slot, kGroups[kUniformGroup].type, 1, kConstantStages, nullptr});
+        uniforms.push_back({slot, kGroups[kUniformGroup].type, 1, kConstantStages, nullptr});
 
         VkDescriptorSetLayoutCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         info.bindingCount = static_cast<uint32_t>(uniforms.size());
         info.pBindings = uniforms.data();
-        if (!check(
-                vkCreateDescriptorSetLayout(m_device.device, &info, nullptr, &m_uniformLayouts[slot]),
-                "vkCreateDescriptorSetLayout"))
+        if (!check(vkCreateDescriptorSetLayout(m_device.device, &info, nullptr,
+                                               &m_uniformLayouts[slot]),
+                   "vkCreateDescriptorSetLayout"))
             return false;
 
         setLayouts[kUniformGroup] = m_uniformLayouts[slot];
@@ -190,6 +189,13 @@ void VulkanDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
 
 void VulkanDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     if (slot >= kMaxUniformSlots) return;
+    if (m_boundUniforms[slot] == buffer.id && m_uniformDynamic[slot] &&
+        offset % kUniformOffsetAlignment == 0 && offset < m_uniformSizes[slot]) {
+        if (m_boundUniformOffsets[slot] == offset) return;
+        m_dirty |= kRebindUniforms;
+        m_boundUniformOffsets[slot] = offset;
+        return;
+    }
     const auto* found = m_buffers.find(buffer.id);
     if (offset % kUniformOffsetAlignment != 0 || (found && offset >= found->size)) {
         logging::error("vk", "uniform buffer offset is out of range or not aligned");
@@ -197,11 +203,12 @@ void VulkanDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t
     }
     if (m_boundUniforms[slot] == buffer.id && m_boundUniformOffsets[slot] == offset) return;
     const bool dynamic = found && found->transient;
-    m_dirty |= m_boundUniforms[slot] == buffer.id && dynamic ? kRebindUniforms
-                                                             : 1u << kUniformGroup;
+    m_dirty |=
+        m_boundUniforms[slot] == buffer.id && dynamic ? kRebindUniforms : 1u << kUniformGroup;
     m_boundUniforms[slot] = buffer.id;
     m_boundUniformOffsets[slot] = offset;
     m_uniformDynamic[slot] = dynamic;
+    m_uniformSizes[slot] = found ? found->size : 0;
 }
 
 VkDescriptorSet VulkanDevice::allocateSet(VkDescriptorSetLayout layout) {
@@ -256,8 +263,7 @@ void VulkanDevice::writeSet(uint32_t group, VkDescriptorSet set, bool compute,
     for (uint32_t slot = 0; slot < slots; ++slot) {
         if (group == kTextureGroup) {
             const auto* found = m_textures.find(sampledTexture(slot, compute));
-            images[slot] = {VK_NULL_HANDLE, found->view,
-                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            images[slot] = {VK_NULL_HANDLE, found->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         } else if (group == kSamplerGroup) {
             const auto* found = m_samplers.find(boundSampler(slot));
             images[slot] = {*found, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
@@ -430,7 +436,8 @@ bool VulkanDevice::bindCompute() {
             dynamicCount = uniformSlots;
         }
         vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                m_pipelineLayouts[uniformSlots - 1], group, 1, &set, dynamicCount, offsets.data());
+                                m_pipelineLayouts[uniformSlots - 1], group, 1, &set, dynamicCount,
+                                offsets.data());
     }
     return true;
 }

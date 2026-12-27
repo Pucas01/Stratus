@@ -82,7 +82,9 @@ BufferHandle VulkanDevice::allocateBuffer(size_t size, BufferUsage usage, bool t
     if (staging) bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
     VmaAllocationCreateInfo allocationInfo{};
-    allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    allocationInfo.usage = transient && usage == BufferUsage::Uniform
+                               ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST
+                               : VMA_MEMORY_USAGE_AUTO;
     allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
     allocationInfo.flags |= VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
@@ -351,8 +353,7 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
     info.pColorBlendState = &blend;
     info.pDepthStencilState = &depthStencil;
     info.pDynamicState = &dynamic;
-    const uint32_t uniformSlots =
-        std::max(vertexShader.uniformSlots, fragmentShader.uniformSlots);
+    const uint32_t uniformSlots = std::max(vertexShader.uniformSlots, fragmentShader.uniformSlots);
     info.layout = m_pipelineLayouts[uniformSlots - 1];
 
     VkPipeline pipeline = VK_NULL_HANDLE;
@@ -362,7 +363,8 @@ PipelineHandle VulkanDevice::makePipeline(const PipelineDesc& desc) {
         return {};
 
     lock.lock();
-    return {m_pipelines.insert(Pipeline{pipeline, layout, vertexSlots(desc), false, false, uniformSlots})};
+    return {m_pipelines.insert(
+        Pipeline{pipeline, layout, vertexSlots(desc), false, false, uniformSlots})};
 }
 
 PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc) {
@@ -391,7 +393,8 @@ PipelineHandle VulkanDevice::makeComputePipeline(const ComputePipelineDesc& desc
         return {};
 
     lock.lock();
-    return {m_pipelines.insert(Pipeline{pipeline, {}, 0, true, shader.tracesRays, shader.uniformSlots})};
+    return {m_pipelines.insert(
+        Pipeline{pipeline, {}, 0, true, shader.tracesRays, shader.uniformSlots})};
 }
 
 void VulkanDevice::destroy(ShaderHandle shader) {
