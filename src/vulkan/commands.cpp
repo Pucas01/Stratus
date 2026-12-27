@@ -236,7 +236,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
         transitionImage(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         view = m_imageViews[m_imageIndex];
     }
-    m_dirtyGroups[kTextureGroup] = true;
+    m_dirty |= 1u << kTextureGroup;
     m_pipelineMatchesPass = false;
     m_pipeline = 0;
 
@@ -344,7 +344,7 @@ void VulkanDevice::endRenderPass() {
     m_resolveTarget = 0;
     m_extraTargets = {};
     m_depthTarget = 0;
-    m_dirtyGroups[kTextureGroup] = true;
+    m_dirty |= 1u << kTextureGroup;
 }
 
 VkImageView VulkanDevice::bindResolve(TextureHandle texture) {
@@ -409,12 +409,17 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
     }
     vkCmdBindPipeline(m_frames[m_frameIndex].commands, VK_PIPELINE_BIND_POINT_GRAPHICS,
                       found->handle);
+    if (m_uniformCount != found->uniformSlots) {
+        m_uniformCount = found->uniformSlots;
+        m_dirty |= kRebindUniforms;
+    }
+    m_neededSlots = found->vertexSlots;
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
-    vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayout, kConstantStages, 0,
+    vkCmdPushConstants(m_frames[m_frameIndex].commands, m_pipelineLayouts.back(), kConstantStages, 0,
                        static_cast<uint32_t>(data.size()), data.data());
 }
 
@@ -452,13 +457,11 @@ bool VulkanDevice::isTarget(uint32_t texture) const {
 
 bool VulkanDevice::prepareDraw() {
     if (!m_inPass || !m_pipelineMatchesPass) return false;
-    const auto* pipeline = m_pipelines.find(m_pipeline);
-    if (!pipeline) return false;
-    if ((pipeline->vertexSlots & m_vertexSlots) != pipeline->vertexSlots) {
+    if (m_neededSlots & ~m_vertexSlots) {
         logging::error("vk", "draw is missing a vertex buffer");
         return false;
     }
-    return flushBindings();
+    return !m_dirty || flushBindings();
 }
 
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
@@ -570,6 +573,8 @@ bool VulkanDevice::endFrame() {
         submit.signalSemaphoreInfoCount = 1;
         submit.pSignalSemaphoreInfos = &signal;
     }
+    flushUploads();
+    collectUploads();
     const std::lock_guard queue(m_queueMutex);
     if (!check(watch(vkQueueSubmit2(m_graphicsQueue, 1, &submit, frame.fence)), "vkQueueSubmit2")) {
         markLost();

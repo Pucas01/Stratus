@@ -8,6 +8,9 @@ namespace stratus::vulkan {
 
 namespace {
 
+std::mutex g_devicesMutex;
+uint32_t g_devices = 0;
+
 VKAPI_ATTR VkBool32 VKAPI_CALL logValidation(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                              VkDebugUtilsMessageTypeFlagsEXT,
                                              const VkDebugUtilsMessengerCallbackDataEXT* data,
@@ -155,6 +158,13 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
         return false;
     }
     m_device = device.value();
+    {
+        const std::lock_guard lock(g_devicesMutex);
+        if (++g_devices == 1)
+            volkLoadDevice(m_device.device);
+        else
+            volkLoadInstance(m_instance.instance);
+    }
 
     auto graphicsQueue = m_device.get_queue(vkb::QueueType::graphics);
     if (!graphicsQueue) {
@@ -262,6 +272,7 @@ bool VulkanDevice::createFrames() {
 
 VulkanDevice::~VulkanDevice() {
     if (m_device.device) {
+        flushUploads();
         vkDeviceWaitIdle(m_device.device);
         collectUploads();
         for (uint32_t frame = 0; frame < kFramesInFlight; ++frame)
@@ -291,7 +302,10 @@ VulkanDevice::~VulkanDevice() {
         m_scenes.forEach([this](Scene& scene) { destroyScene(scene); });
         m_samplers.forEach(
             [this](VkSampler sampler) { vkDestroySampler(m_device.device, sampler, nullptr); });
-        vkDestroyPipelineLayout(m_device.device, m_pipelineLayout, nullptr);
+        for (VkPipelineLayout layout : m_pipelineLayouts)
+            vkDestroyPipelineLayout(m_device.device, layout, nullptr);
+        for (VkDescriptorSetLayout layout : m_uniformLayouts)
+            vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
         for (VkDescriptorSetLayout layout : m_setLayouts)
             vkDestroyDescriptorSetLayout(m_device.device, layout, nullptr);
         for (VkQueryPool pool : m_queryPools)
@@ -299,6 +313,9 @@ VulkanDevice::~VulkanDevice() {
         vkDestroyCommandPool(m_device.device, m_uploadPool, nullptr);
         for (VkFence fence : m_idleFences)
             vkDestroyFence(m_device.device, fence, nullptr);
+        for (const auto& [size, free] : m_freeStaging)
+            for (const Staging& staging : free)
+                vmaDestroyBuffer(m_allocator, staging.buffer, staging.allocation);
         if (m_allocator) vmaDestroyAllocator(m_allocator);
         for (Frame& frame : m_frames) {
             for (VkDescriptorPool pool : frame.descriptorPools)
@@ -310,6 +327,8 @@ VulkanDevice::~VulkanDevice() {
         destroySwapchainViews();
         if (!m_headless) vkb::destroy_swapchain(m_swapchain);
         vkb::destroy_device(m_device);
+        const std::lock_guard lock(g_devicesMutex);
+        --g_devices;
     }
     if (m_surface) vkb::destroy_surface(m_instance, m_surface);
     if (m_instance.instance) vkb::destroy_instance(m_instance);
@@ -330,6 +349,7 @@ bool VulkanDevice::isLost() const {
 
 void VulkanDevice::waitIdle() {
     const std::lock_guard lock(m_mutex);
+    flushUploads();
     {
         const std::lock_guard queue(m_queueMutex);
         watch(vkDeviceWaitIdle(m_device.device));
@@ -346,7 +366,7 @@ void VulkanDevice::retire(std::function<void()> release) {
     std::vector<std::function<void()>>& list =
         m_recording ? m_retired[m_frameIndex] : m_retiredOutsideFrame;
     list.push_back(std::move(release));
-    m_dirtyGroups.fill(true);
+    m_dirty = kAllGroups;
 }
 
 void VulkanDevice::releaseRetired(uint32_t frame) {

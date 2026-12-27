@@ -31,7 +31,7 @@ GLboolean writes(uint8_t mask, uint8_t channel) {
 
 } // namespace
 
-void OpenGLDevice::applyState(const Pipeline& pipeline) {
+void OpenGLDevice::applyState(const Pipeline& pipeline, const Pipeline* previous) {
     const auto toggle = [this](GLenum capability, bool enabled) {
         if (enabled)
             m_gl.Enable(capability);
@@ -40,48 +40,71 @@ void OpenGLDevice::applyState(const Pipeline& pipeline) {
     };
 
 #if !defined(__ANDROID__)
-    if (!m_es)
+    if (!m_es && (!previous || previous->fill != pipeline.fill))
         m_gl.PolygonMode(GL_FRONT_AND_BACK,
                          pipeline.fill == FillMode::Wireframe ? GL_LINE : GL_FILL);
 #endif
     for (GLuint i = 0; i < pipeline.targets.size(); ++i) {
         const BlendState& blend = pipeline.targets[i].blend;
-        if (blend.enabled)
-            m_gl.Enablei(GL_BLEND, i);
-        else
-            m_gl.Disablei(GL_BLEND, i);
-        m_gl.BlendFuncSeparatei(
-            i, lookup(kBlendFactors, blend.srcColor), lookup(kBlendFactors, blend.dstColor),
-            lookup(kBlendFactors, blend.srcAlpha), lookup(kBlendFactors, blend.dstAlpha));
-        m_gl.BlendEquationSeparatei(i, lookup(kBlendOps, blend.colorOp),
-                                    lookup(kBlendOps, blend.alphaOp));
         const uint8_t mask = pipeline.targets[i].writeMask;
-        m_gl.ColorMaski(i, writes(mask, kColorRed), writes(mask, kColorGreen),
-                        writes(mask, kColorBlue), writes(mask, kColorAlpha));
+        const ColorTarget* old = previous && i < previous->targets.size() ? &previous->targets[i]
+                                                                          : nullptr;
+        if (!old || old->blend.enabled != blend.enabled) {
+            if (blend.enabled)
+                m_gl.Enablei(GL_BLEND, i);
+            else
+                m_gl.Disablei(GL_BLEND, i);
+        }
+        if (!old || old->blend.srcColor != blend.srcColor ||
+            old->blend.dstColor != blend.dstColor || old->blend.srcAlpha != blend.srcAlpha ||
+            old->blend.dstAlpha != blend.dstAlpha)
+            m_gl.BlendFuncSeparatei(
+                i, lookup(kBlendFactors, blend.srcColor), lookup(kBlendFactors, blend.dstColor),
+                lookup(kBlendFactors, blend.srcAlpha), lookup(kBlendFactors, blend.dstAlpha));
+        if (!old || old->blend.colorOp != blend.colorOp || old->blend.alphaOp != blend.alphaOp)
+            m_gl.BlendEquationSeparatei(i, lookup(kBlendOps, blend.colorOp),
+                                        lookup(kBlendOps, blend.alphaOp));
+        if (!old || old->writeMask != mask)
+            m_gl.ColorMaski(i, writes(mask, kColorRed), writes(mask, kColorGreen),
+                            writes(mask, kColorBlue), writes(mask, kColorAlpha));
     }
 
-    if (m_hasDepthClamp) toggle(kDepthClamp, !pipeline.depthClip);
-    toggle(GL_DEPTH_TEST, pipeline.depth.test);
-    m_gl.DepthFunc(lookup(kCompareOps, pipeline.depth.compare));
-    m_gl.DepthMask(pipeline.depth.write ? GL_TRUE : GL_FALSE);
+    if (m_hasDepthClamp && (!previous || previous->depthClip != pipeline.depthClip))
+        toggle(kDepthClamp, !pipeline.depthClip);
+    const DepthState& depth = pipeline.depth;
+    if (!previous || previous->depth.test != depth.test) toggle(GL_DEPTH_TEST, depth.test);
+    if (!previous || previous->depth.compare != depth.compare)
+        m_gl.DepthFunc(lookup(kCompareOps, depth.compare));
+    if (!previous || previous->depth.write != depth.write)
+        m_gl.DepthMask(depth.write ? GL_TRUE : GL_FALSE);
 
-    const bool biased = pipeline.depth.bias != 0.0f || pipeline.depth.slopeBias != 0.0f;
-    toggle(GL_POLYGON_OFFSET_FILL, biased);
+    if (!previous || previous->depth.bias != depth.bias ||
+        previous->depth.slopeBias != depth.slopeBias) {
+        const bool biased = depth.bias != 0.0f || depth.slopeBias != 0.0f;
+        toggle(GL_POLYGON_OFFSET_FILL, biased);
 #if defined(GL_POLYGON_OFFSET_LINE)
-    if (!m_es) toggle(GL_POLYGON_OFFSET_LINE, biased);
+        if (!m_es) toggle(GL_POLYGON_OFFSET_LINE, biased);
 #endif
-    m_gl.PolygonOffset(pipeline.depth.slopeBias, pipeline.depth.bias);
+        m_gl.PolygonOffset(depth.slopeBias, depth.bias);
+    }
 
     const StencilState& stencil = pipeline.stencil;
-    toggle(GL_STENCIL_TEST, stencil.enabled);
-    m_gl.StencilFunc(lookup(kCompareOps, stencil.compare), m_stencilReference, stencil.readMask);
-    m_gl.StencilOp(lookup(kStencilOps, stencil.fail), lookup(kStencilOps, stencil.depthFail),
-                   lookup(kStencilOps, stencil.pass));
-    m_gl.StencilMask(stencil.writeMask);
+    const StencilState* old = previous ? &previous->stencil : nullptr;
+    if (!old || old->enabled != stencil.enabled) toggle(GL_STENCIL_TEST, stencil.enabled);
+    if (!old || old->compare != stencil.compare || old->readMask != stencil.readMask)
+        m_gl.StencilFunc(lookup(kCompareOps, stencil.compare), m_stencilReference,
+                         stencil.readMask);
+    if (!old || old->fail != stencil.fail || old->depthFail != stencil.depthFail ||
+        old->pass != stencil.pass)
+        m_gl.StencilOp(lookup(kStencilOps, stencil.fail), lookup(kStencilOps, stencil.depthFail),
+                       lookup(kStencilOps, stencil.pass));
+    if (!old || old->writeMask != stencil.writeMask) m_gl.StencilMask(stencil.writeMask);
 
-    toggle(GL_CULL_FACE, pipeline.cull != CullMode::None);
-    m_gl.CullFace(pipeline.cull == CullMode::Front ? GL_FRONT : GL_BACK);
-    m_gl.FrontFace(GL_CW);
+    if (!previous || previous->cull != pipeline.cull) {
+        toggle(GL_CULL_FACE, pipeline.cull != CullMode::None);
+        m_gl.CullFace(pipeline.cull == CullMode::Front ? GL_FRONT : GL_BACK);
+    }
+    if (!previous) m_gl.FrontFace(GL_CW);
 }
 
 void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height) {

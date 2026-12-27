@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <vector>
 
 namespace stratus {
@@ -25,9 +26,12 @@ public:
         const size_t alignment = usage == BufferUsage::Storage   ? kStorageOffsetAlignment
                                  : usage == BufferUsage::Uniform ? kUniformOffsetAlignment
                                                                  : kTransientAlignment;
+        static_assert(std::has_single_bit(kStorageOffsetAlignment) &&
+                      std::has_single_bit(kUniformOffsetAlignment) &&
+                      std::has_single_bit(kTransientAlignment));
         std::vector<Chunk>& chunks = m_chunks[static_cast<size_t>(usage)];
         for (Chunk& chunk : chunks) {
-            const size_t offset = (chunk.used + alignment - 1) / alignment * alignment;
+            const size_t offset = (chunk.used + alignment - 1) & ~(alignment - 1);
             if (offset + size > chunk.capacity) continue;
             chunk.used = offset + size;
             return {chunk.buffer, static_cast<uint32_t>(offset)};
