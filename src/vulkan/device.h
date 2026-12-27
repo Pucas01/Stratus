@@ -32,10 +32,11 @@ using BindingKey = std::array<uint32_t, std::max(kMaxTextureSlots, kMaxSamplerSl
 
 struct BindingKeyHash {
     size_t operator()(const BindingKey& key) const {
+        const auto words = std::bit_cast<std::array<uint64_t, sizeof(BindingKey) / 8>>(key);
         uint64_t hash = 0xCBF29CE484222325;
-        for (const uint32_t id : key)
-            hash = (hash ^ id) * 0x100000001B3;
-        return static_cast<size_t>(hash);
+        for (const uint64_t word : words)
+            hash = (hash ^ word) * 0x100000001B3;
+        return static_cast<size_t>(hash ^ (hash >> 32));
     }
 };
 
@@ -48,6 +49,8 @@ enum BindGroup : uint32_t {
     kUniformGroup,
     kBindGroupCount,
 };
+inline constexpr uint32_t kAllGroups = (1u << kBindGroupCount) - 1;
+inline constexpr uint32_t kRebindUniforms = 1u << kBindGroupCount;
 inline constexpr VkShaderStageFlags kConstantStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -135,6 +138,13 @@ public:
               uint32_t firstInstance) override;
 
 private:
+    struct Staging {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+        std::byte* mapped = nullptr;
+        size_t size = 0;
+    };
+
     struct Upload {
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
@@ -254,7 +264,9 @@ private:
                     std::function<void()> release = {}, bool wait = false, size_t stagedBytes = 0);
     bool flushUploads(bool wait = false);
     bool submitPending(bool wait);
-    bool uploadTexture(VkImage image, VkBuffer staging, VmaAllocation stagingAllocation,
+    Staging acquireStaging(size_t size);
+    void releaseStaging(const Staging& staging);
+    bool uploadTexture(VkImage image, const Staging& staging, size_t stagedBytes,
                        const TextureShape& shape, bool generate);
     void collectUploads();
     VkResult watch(VkResult result);
@@ -274,6 +286,7 @@ private:
     VkImageView bindResolve(TextureHandle texture);
     bool createResolved(Texture& texture);
     void resolveSamples(VkCommandBuffer commands, const Texture& texture);
+    bool writeMapped(const Buffer& buffer, size_t offset, std::span<const std::byte> data);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
                                 bool staging = false);
     bool canGenerateMipmaps(VkFormat format) const;
@@ -380,6 +393,9 @@ private:
     std::array<VkDescriptorSetLayout, kUniformGroup> m_setLayouts{};
     std::array<VkDescriptorSetLayout, kMaxUniformSlots> m_uniformLayouts{};
     VkCommandPool m_uploadPool = VK_NULL_HANDLE;
+    std::mutex m_stagingMutex;
+    std::unordered_map<size_t, std::vector<Staging>> m_freeStaging;
+    size_t m_freeStagingBytes = 0;
     std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
     std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
     std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
@@ -388,13 +404,14 @@ private:
     std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
     std::array<bool, kMaxUniformSlots> m_uniformDynamic{};
     size_t m_maxUniformRange = 0;
-    std::array<bool, kBindGroupCount> m_dirtyGroups{};
+    uint32_t m_dirty = 0;
     std::array<uint32_t, kMaxUniformSlots> m_dynamicOffsets{};
     std::array<VkDescriptorSet, kMaxUniformSlots> m_uniformSets{};
     uint32_t m_uniformCount = 1;
     SetCache m_textureSets;
     SetCache m_samplerSets;
-    bool m_rebindUniforms = false;
+    uint32_t m_neededSlots = 0;
+    uint32_t m_textureCount = 0;
     TextureHandle m_defaultTexture;
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;

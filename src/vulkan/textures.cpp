@@ -7,8 +7,11 @@
 
 namespace stratus::vulkan {
 
-void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
-                VkImageLayout to, VkImageAspectFlags aspects, uint32_t baseLevel, uint32_t levels) {
+namespace {
+
+VkImageMemoryBarrier2 imageBarrier(VkImage image, uint32_t layers, VkImageLayout from,
+                                   VkImageLayout to, VkImageAspectFlags aspects,
+                                   uint32_t baseLevel = 0, uint32_t levels = 1) {
     VkImageMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
@@ -21,12 +24,48 @@ void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImag
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image;
     barrier.subresourceRange = {aspects, baseLevel, levels, 0, layers};
+    return barrier;
+}
 
+VkImageMemoryBarrier2 blitBarrier(VkImage image, VkImageLayout from, VkImageLayout to,
+                                  VkImageAspectFlags aspects) {
+    constexpr VkPipelineStageFlags2 kUsers =
+        VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    constexpr VkAccessFlags2 kWrites =
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+        VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    const bool before = from == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkImageMemoryBarrier2 barrier = imageBarrier(image, 1, from, to, aspects);
+    barrier.srcStageMask = before ? kUsers : VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    barrier.srcAccessMask = before ? kWrites
+                            : from == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                                ? VK_ACCESS_2_TRANSFER_WRITE_BIT
+                                : VK_ACCESS_2_NONE;
+    barrier.dstStageMask = before ? VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT : kUsers;
+    barrier.dstAccessMask = !before ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                            : to == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+                                ? VK_ACCESS_2_TRANSFER_READ_BIT
+                                : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    return barrier;
+}
+
+void pipelineBarriers(VkCommandBuffer commands, std::span<const VkImageMemoryBarrier2> barriers) {
     VkDependencyInfo dependency{};
     dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-    dependency.imageMemoryBarrierCount = 1;
-    dependency.pImageMemoryBarriers = &barrier;
+    dependency.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
+    dependency.pImageMemoryBarriers = barriers.data();
     vkCmdPipelineBarrier2(commands, &dependency);
+}
+
+} // namespace
+
+void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
+                VkImageLayout to, VkImageAspectFlags aspects, uint32_t baseLevel, uint32_t levels) {
+    const VkImageMemoryBarrier2 barrier =
+        imageBarrier(image, layers, from, to, aspects, baseLevel, levels);
+    pipelineBarriers(commands, {&barrier, 1});
 }
 
 namespace {
@@ -218,10 +257,55 @@ bool VulkanDevice::submitPending(bool wait) {
     return ok;
 }
 
-bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, VmaAllocation stagingAllocation,
+VulkanDevice::Staging VulkanDevice::acquireStaging(size_t size) {
+    constexpr size_t kSmallestStaging = 4096;
+    Staging staging;
+    staging.size = std::bit_ceil(std::max(size, kSmallestStaging));
+    {
+        const std::lock_guard lock(m_stagingMutex);
+        std::vector<Staging>& free = m_freeStaging[staging.size];
+        if (!free.empty()) {
+            staging = free.back();
+            free.pop_back();
+            m_freeStagingBytes -= staging.size;
+            return staging;
+        }
+    }
+
+    VkBufferCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    info.size = staging.size;
+    info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+    VmaAllocationCreateInfo allocationInfo{};
+    allocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    allocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                           VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    VmaAllocationInfo allocated{};
+    if (!check(vmaCreateBuffer(m_allocator, &info, &allocationInfo, &staging.buffer,
+                               &staging.allocation, &allocated),
+               "vmaCreateBuffer"))
+        return {};
+    staging.mapped = static_cast<std::byte*>(allocated.pMappedData);
+    return staging;
+}
+
+void VulkanDevice::releaseStaging(const Staging& staging) {
+    constexpr size_t kMaxFreeStagingBytes = 32 * 1024 * 1024;
+    {
+        const std::lock_guard lock(m_stagingMutex);
+        if (m_freeStagingBytes + staging.size <= kMaxFreeStagingBytes) {
+            m_freeStaging[staging.size].push_back(staging);
+            m_freeStagingBytes += staging.size;
+            return;
+        }
+    }
+    vmaDestroyBuffer(m_allocator, staging.buffer, staging.allocation);
+}
+
+bool VulkanDevice::uploadTexture(VkImage image, const Staging& staging, size_t stagedBytes,
                                  const TextureShape& shape, bool generate) {
-    VmaAllocationInfo staged{};
-    vmaGetAllocationInfo(m_allocator, stagingAllocation, &staged);
     const auto record = [&](VkCommandBuffer commands) {
         transition(commands, image, shape.layers, VK_IMAGE_LAYOUT_UNDEFINED,
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT, 0,
@@ -236,7 +320,7 @@ bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, VmaAllocation 
                                           1};
             offset += levelBytes(shape, level);
         }
-        vkCmdCopyBufferToImage(commands, staging, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        vkCmdCopyBufferToImage(commands, staging.buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                                static_cast<uint32_t>(regions.size()), regions.data());
         if (generate) generateLevels(commands, image, shape);
 
@@ -246,10 +330,7 @@ bool VulkanDevice::uploadTexture(VkImage image, VkBuffer staging, VmaAllocation 
     };
     return submitOnce(
         record,
-        [this, staging, stagingAllocation] {
-            vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
-        },
-        false, staged.size);
+        [this, staging] { releaseStaging(staging); }, false, stagedBytes);
 }
 
 bool VulkanDevice::clearTexture(TextureHandle texture, Color value) {
@@ -699,16 +780,6 @@ TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
                "vmaCreateImage"))
         return {};
 
-    VkBufferCreateInfo stagingInfo{};
-    stagingInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    stagingInfo.size = expected;
-    stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-    VmaAllocationCreateInfo stagingAllocationInfo{};
-    stagingAllocationInfo.usage = VMA_MEMORY_USAGE_AUTO;
-    stagingAllocationInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                  VMA_ALLOCATION_CREATE_MAPPED_BIT;
-
     const std::vector<std::byte> zeros(desc.data.empty() ? expected : 0);
     const std::span<const std::byte> source = desc.data.empty() ? std::span(zeros) : desc.data;
 
@@ -728,17 +799,15 @@ TextureHandle VulkanDevice::makeTexture(const TextureDesc& desc) {
         return {};
     }
 
-    VkBuffer staging = VK_NULL_HANDLE;
-    VmaAllocation stagingAllocation = VK_NULL_HANDLE;
-    const bool staged =
-        check(vmaCreateBuffer(m_allocator, &stagingInfo, &stagingAllocationInfo, &staging,
-                              &stagingAllocation, nullptr),
-              "vmaCreateBuffer") &&
-        check(vmaCopyMemoryToAllocation(m_allocator, source.data(), stagingAllocation, 0, expected),
-              "vmaCopyMemoryToAllocation");
-    if (!staged) vmaDestroyBuffer(m_allocator, staging, stagingAllocation);
-    bool ok = staged &&
-              uploadTexture(texture.image, staging, stagingAllocation, shape, desc.generateMipmaps);
+    const Staging staging = acquireStaging(expected);
+    bool ok = staging.buffer != VK_NULL_HANDLE;
+    if (ok) {
+        std::memcpy(staging.mapped, source.data(), expected);
+        ok = check(vmaFlushAllocation(m_allocator, staging.allocation, 0, expected),
+                   "vmaFlushAllocation");
+        if (!ok) releaseStaging(staging);
+    }
+    ok = ok && uploadTexture(texture.image, staging, staging.size, shape, desc.generateMipmaps);
     if (ok && desc.storage) ok = createStorageViews(texture, viewInfo);
     if (!ok) {
         for (VkImageView view : texture.storageViews)
@@ -801,20 +870,16 @@ bool VulkanDevice::blit(const BlitDesc& desc) {
     const bool depth = input.depth;
     const VkImageAspectFlags aspects = depth ? depthAspects(depthFormatFor(input.shape.format))
                                              : VkImageAspectFlags{VK_IMAGE_ASPECT_COLOR_BIT};
-    transition(commands, input.image, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects);
+    const VkImage output = window ? m_images[m_imageIndex] : target->image;
+    std::array<VkImageMemoryBarrier2, 2> barriers{
+        blitBarrier(input.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspects),
+        blitBarrier(output, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, aspects)};
+    pipelineBarriers(commands, std::span(barriers).first(window ? 1 : 2));
     if (input.resolved) resolveSamples(commands, input);
     const VkImage pixels = input.resolved ? input.resolved : input.image;
-    VkImage output = VK_NULL_HANDLE;
-    if (window) {
-        transitionImage(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        output = m_images[m_imageIndex];
-    } else {
-        output = target->image;
-        transition(commands, output, 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, aspects);
-    }
-
+    if (window) transitionImage(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     if (depth) {
         VkImageCopy region{};
         region.srcSubresource = {aspects, 0, 0, 1};
@@ -843,11 +908,11 @@ bool VulkanDevice::blit(const BlitDesc& desc) {
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
 
-    transition(commands, input.image, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects);
-    if (!window)
-        transition(commands, output, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects);
+    barriers = {blitBarrier(input.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects),
+                blitBarrier(output, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, aspects)};
+    pipelineBarriers(commands, std::span(barriers).first(window ? 1 : 2));
     return true;
 }
 
@@ -868,10 +933,7 @@ bool VulkanDevice::updateTexture(TextureHandle texture, const TextureRegion& reg
         });
     if (!slice) return false;
     const Buffer& staging = *m_buffers.find(slice.buffer.id);
-    if (!check(vmaCopyMemoryToAllocation(m_allocator, data.data(), staging.allocation, slice.offset,
-                                         data.size()),
-               "vmaCopyMemoryToAllocation"))
-        return false;
+    if (!writeMapped(staging, slice.offset, data)) return false;
 
     const VkCommandBuffer commands = m_frames[m_frameIndex].commands;
     transition(commands, target.image, target.shape.layers,

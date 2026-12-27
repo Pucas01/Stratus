@@ -111,10 +111,7 @@ BufferHandle VulkanDevice::makeBuffer(const BufferDesc& desc) {
     }
     const BufferHandle handle = allocateBuffer(desc.data.size(), desc.usage, false);
     if (!handle) return {};
-    if (!check(vmaCopyMemoryToAllocation(m_allocator, desc.data.data(),
-                                         m_buffers.find(handle.id)->allocation, 0,
-                                         desc.data.size()),
-               "vmaCopyMemoryToAllocation")) {
+    if (!writeMapped(*m_buffers.find(handle.id), 0, desc.data)) {
         destroy(handle);
         return {};
     }
@@ -130,9 +127,15 @@ bool VulkanDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
         logging::error("vk", "buffer update is out of range");
         return false;
     }
-    return check(
-        vmaCopyMemoryToAllocation(m_allocator, data.data(), found->allocation, offset, data.size()),
-        "vmaCopyMemoryToAllocation");
+    return writeMapped(*found, offset, data);
+}
+
+bool VulkanDevice::writeMapped(const Buffer& buffer, size_t offset,
+                               std::span<const std::byte> data) {
+    std::memcpy(buffer.mapped + offset, data.data(), data.size());
+    return buffer.coherent ||
+           check(vmaFlushAllocation(m_allocator, buffer.allocation, offset, data.size()),
+                 "vmaFlushAllocation");
 }
 
 BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
@@ -148,11 +151,7 @@ BufferSlice VulkanDevice::writeTransient(std::span<const std::byte> data, Buffer
         });
     if (!slice) return {};
     const Buffer& buffer = *m_buffers.find(slice.buffer.id);
-    std::memcpy(buffer.mapped + slice.offset, data.data(), data.size());
-    if (!buffer.coherent &&
-        !check(vmaFlushAllocation(m_allocator, buffer.allocation, slice.offset, data.size()),
-               "vmaFlushAllocation"))
-        return {};
+    if (!writeMapped(buffer, slice.offset, data)) return {};
     return slice;
 }
 

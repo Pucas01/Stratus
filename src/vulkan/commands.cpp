@@ -236,7 +236,7 @@ void VulkanDevice::beginRenderPass(const RenderPassDesc& desc) {
         transitionImage(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         view = m_imageViews[m_imageIndex];
     }
-    m_dirtyGroups[kTextureGroup] = true;
+    m_dirty |= 1u << kTextureGroup;
     m_pipelineMatchesPass = false;
     m_pipeline = 0;
 
@@ -344,7 +344,7 @@ void VulkanDevice::endRenderPass() {
     m_resolveTarget = 0;
     m_extraTargets = {};
     m_depthTarget = 0;
-    m_dirtyGroups[kTextureGroup] = true;
+    m_dirty |= 1u << kTextureGroup;
 }
 
 VkImageView VulkanDevice::bindResolve(TextureHandle texture) {
@@ -411,8 +411,9 @@ void VulkanDevice::setPipeline(PipelineHandle pipeline) {
                       found->handle);
     if (m_uniformCount != found->uniformSlots) {
         m_uniformCount = found->uniformSlots;
-        m_rebindUniforms = true;
+        m_dirty |= kRebindUniforms;
     }
+    m_neededSlots = found->vertexSlots;
 }
 
 void VulkanDevice::setConstants(std::span<const std::byte> data) {
@@ -456,13 +457,11 @@ bool VulkanDevice::isTarget(uint32_t texture) const {
 
 bool VulkanDevice::prepareDraw() {
     if (!m_inPass || !m_pipelineMatchesPass) return false;
-    const auto* pipeline = m_pipelines.find(m_pipeline);
-    if (!pipeline) return false;
-    if ((pipeline->vertexSlots & m_vertexSlots) != pipeline->vertexSlots) {
+    if (m_neededSlots & ~m_vertexSlots) {
         logging::error("vk", "draw is missing a vertex buffer");
         return false;
     }
-    return flushBindings();
+    return !m_dirty || flushBindings();
 }
 
 void VulkanDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
