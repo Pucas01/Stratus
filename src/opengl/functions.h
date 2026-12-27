@@ -145,6 +145,7 @@ struct Functions {
     GetQueryObjectui64vFn GetQueryObjectui64v = nullptr;
     BufferStorageFn BufferStorage = nullptr;
     ViewportIndexedfFn ViewportIndexedf = nullptr;
+    PFNGLCOPYIMAGESUBDATAPROC CopyImageSubData = nullptr;
 #if !defined(__ANDROID__)
     PFNGLPOLYGONMODEPROC PolygonMode = nullptr;
 #endif

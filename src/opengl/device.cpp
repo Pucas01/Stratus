@@ -120,7 +120,8 @@ OpenGLDevice::~OpenGLDevice() {
         m_gl.DeleteSync(fence);
     for (const GLuint framebuffer : m_deadFramebuffers)
         m_gl.DeleteFramebuffers(1, &framebuffer);
-    m_pipelines.forEach([this](const Pipeline& pipeline) { m_gl.DeleteProgram(pipeline.program); });
+    for (const Program& program : m_programs)
+        m_gl.DeleteProgram(program.name);
     m_shaders.forEach([this](const Shader& shader) { m_gl.DeleteShader(shader.name); });
     m_buffers.forEach([this](const Buffer& buffer) { m_gl.DeleteBuffers(1, &buffer.name); });
     m_textures.forEach([this](const Texture& texture) {

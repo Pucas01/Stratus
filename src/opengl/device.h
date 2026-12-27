@@ -151,6 +151,12 @@ private:
         bool depthClip = true;
     };
 
+    struct Program {
+        uint64_t shaders = 0;
+        GLuint name = 0;
+        uint32_t uses = 0;
+    };
+
     struct BoundUnit {
         GLuint texture = 0;
         GLuint sampler = 0;
@@ -176,6 +182,10 @@ private:
         uint32_t pipeline = 0;
         int64_t baseInstance = -1;
         bool constants = false;
+        bool samplersCurrent = false;
+        bool buffersCurrent = false;
+        bool verticesCurrent = false;
+        uint32_t firstInstance = 0;
         bool attributesKnown = false;
         uint32_t enabledAttributes = 0;
         GLuint indexBuffer = 0;
@@ -235,7 +245,7 @@ private:
     void dispatchDepthRead(const Texture& texture, std::span<const Rect> areas);
     void deleteReadback(const Readback& readback);
     bool createDepthReadProgram();
-    void applyState(const Pipeline& pipeline);
+    void applyState(const Pipeline& pipeline, const Pipeline* previous);
     void attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height);
     const Pipeline* prepareDraw(uint32_t firstInstance);
     bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
@@ -325,6 +335,9 @@ private:
     HandleTable<Buffer> m_buffers;
     HandleTable<Shader> m_shaders;
     HandleTable<Pipeline> m_pipelines;
+    std::vector<Program> m_programs;
+    GLuint linkProgram(const Shader& vertex, const Shader& fragment);
+    void releaseProgram(GLuint name);
     Applied m_applied;
 };
 

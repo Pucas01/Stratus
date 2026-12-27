@@ -11,7 +11,9 @@ namespace {
 
 constexpr GLbitfield kMapPersistent = 0x0040;
 constexpr GLbitfield kMapCoherent = 0x0080;
+constexpr GLbitfield kClientStorage = 0x0200;
 constexpr GLbitfield kPersistentWrite = GL_MAP_WRITE_BIT | kMapPersistent | kMapCoherent;
+constexpr GLbitfield kCachedWrite = kPersistentWrite | GL_MAP_READ_BIT;
 
 constexpr GLenum kR16Snorm = 0x8F98;
 constexpr GLenum kCompressedBc1 = 0x83F1;
@@ -170,9 +172,10 @@ BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const 
     std::byte* mapped = nullptr;
     if (transient && m_hasBufferStorage) {
         m_gl.BufferStorage(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
-                           kPersistentWrite);
+                           kCachedWrite | kClientStorage);
         mapped = static_cast<std::byte*>(m_gl.MapBufferRange(
-            GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(size), kPersistentWrite));
+            GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(size),
+            kCachedWrite));
         if (!mapped) {
             logging::error("gl", "could not map a transient buffer");
             m_gl.DeleteBuffers(1, &buffer);
@@ -620,6 +623,29 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
     return {m_shaders.insert(std::move(shader))};
 }
 
+GLuint OpenGLDevice::linkProgram(const Shader& vertex, const Shader& fragment) {
+    const GLuint program = m_gl.CreateProgram();
+    m_gl.AttachShader(program, vertex.name);
+    m_gl.AttachShader(program, fragment.name);
+    m_gl.LinkProgram(program);
+
+    GLint linked = 0;
+    m_gl.GetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (linked) return program;
+    std::array<GLchar, kLogBytes> log{};
+    m_gl.GetProgramInfoLog(program, static_cast<GLsizei>(log.size()), nullptr, log.data());
+    logging::error("gl", "pipeline link: %s", log.data());
+    m_gl.DeleteProgram(program);
+    return 0;
+}
+
+void OpenGLDevice::releaseProgram(GLuint name) {
+    const auto found = std::ranges::find(m_programs, name, &Program::name);
+    if (found == m_programs.end() || --found->uses > 0) return;
+    m_gl.DeleteProgram(name);
+    m_programs.erase(found);
+}
+
 PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     const Scope scope(*this);
     m_applied = {};
@@ -648,7 +674,7 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
         return {};
     }
 
-    Pipeline pipeline{m_gl.CreateProgram(),
+    Pipeline pipeline{0,
                       -1,
                       vertex->samplers,
                       layout,
@@ -671,19 +697,15 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
             pipeline.samplers.push_back(binding);
     }
 
-    m_gl.AttachShader(pipeline.program, vertex->name);
-    m_gl.AttachShader(pipeline.program, fragment->name);
-    m_gl.LinkProgram(pipeline.program);
-
-    GLint linked = 0;
-    m_gl.GetProgramiv(pipeline.program, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        std::array<GLchar, kLogBytes> log{};
-        m_gl.GetProgramInfoLog(pipeline.program, static_cast<GLsizei>(log.size()), nullptr,
-                               log.data());
-        logging::error("gl", "pipeline link: %s", log.data());
-        m_gl.DeleteProgram(pipeline.program);
-        return {};
+    const uint64_t shaders = uint64_t{desc.vertex.id} << 32 | desc.fragment.id;
+    const auto shared = std::ranges::find(m_programs, shaders, &Program::shaders);
+    if (shared != m_programs.end()) {
+        pipeline.program = shared->name;
+        ++shared->uses;
+    } else {
+        pipeline.program = linkProgram(*vertex, *fragment);
+        if (!pipeline.program) return {};
+        m_programs.push_back({shaders, pipeline.program, 1});
     }
 
     m_gl.UseProgram(pipeline.program);
@@ -741,7 +763,7 @@ void OpenGLDevice::destroy(PipelineHandle pipeline) {
     m_applied = {};
     const Pipeline* found = m_pipelines.find(pipeline.id);
     if (!found) return;
-    m_gl.DeleteProgram(found->program);
+    releaseProgram(found->program);
     m_pipelines.erase(pipeline.id);
 }
 

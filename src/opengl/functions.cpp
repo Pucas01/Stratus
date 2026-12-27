@@ -42,6 +42,11 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     if (!functions.ViewportIndexedf)
         functions.ViewportIndexedf =
             reinterpret_cast<ViewportIndexedfFn>(context.procAddress("glViewportIndexedfOES"));
+    functions.CopyImageSubData =
+        reinterpret_cast<PFNGLCOPYIMAGESUBDATAPROC>(context.procAddress("glCopyImageSubData"));
+    if (!functions.CopyImageSubData)
+        functions.CopyImageSubData = reinterpret_cast<PFNGLCOPYIMAGESUBDATAPROC>(
+            context.procAddress("glCopyImageSubDataEXT"));
 #if !defined(__ANDROID__)
     functions.PolygonMode =
         reinterpret_cast<PFNGLPOLYGONMODEPROC>(context.procAddress("glPolygonMode"));

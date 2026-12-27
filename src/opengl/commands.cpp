@@ -270,6 +270,17 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
                                 ? GL_DEPTH_BUFFER_BIT
                                 : GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
+    if (m_gl.CopyImageSubData && !window && !input.depth && !desc.flipX && !desc.flipY &&
+        from.width == to.width && from.height == to.height &&
+        input.shape.format == outputShape.format && outputShape.samples == 1) {
+        m_gl.CopyImageSubData(pixels, GL_TEXTURE_2D, 0, static_cast<GLint>(from.x),
+                              static_cast<GLint>(from.y), 0, target->name, GL_TEXTURE_2D, 0,
+                              static_cast<GLint>(to.x), static_cast<GLint>(to.y), 0,
+                              static_cast<GLsizei>(from.width), static_cast<GLsizei>(from.height),
+                              1);
+        return true;
+    }
+
     m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_copyFramebuffers[0]);
     m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, GL_TEXTURE_2D, pixels, 0);
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, window ? m_framebuffer : m_copyFramebuffers[1]);
@@ -340,12 +351,16 @@ void OpenGLDevice::setPipeline(PipelineHandle pipeline) {
 
 void OpenGLDevice::setTexture(uint32_t slot, TextureHandle texture) {
     const Scope scope(*this);
-    if (slot < m_limits.textureSlots) m_boundTextures[slot] = texture.id;
+    if (slot >= m_limits.textureSlots) return;
+    m_boundTextures[slot] = texture.id;
+    m_applied.samplersCurrent = false;
 }
 
 void OpenGLDevice::setSampler(uint32_t slot, SamplerHandle sampler) {
     const Scope scope(*this);
-    if (slot < kMaxSamplerSlots) m_boundSamplers[slot] = sampler.id;
+    if (slot >= kMaxSamplerSlots) return;
+    m_boundSamplers[slot] = sampler.id;
+    m_applied.samplersCurrent = false;
 }
 
 void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
@@ -358,6 +373,7 @@ void OpenGLDevice::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset
     }
     m_boundBuffers[slot] = buffer.id;
     m_boundOffsets[slot] = offset;
+    m_applied.buffersCurrent = false;
 }
 
 void OpenGLDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
@@ -370,6 +386,7 @@ void OpenGLDevice::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t
     }
     m_boundUniforms[slot] = buffer.id;
     m_boundUniformOffsets[slot] = offset;
+    m_applied.buffersCurrent = false;
 }
 
 void OpenGLDevice::setConstants(std::span<const std::byte> data) {
@@ -383,6 +400,7 @@ void OpenGLDevice::setConstants(std::span<const std::byte> data) {
         m_constantName = m_buffers.find(slice.buffer.id)->name;
         m_constantOffset = slice.offset;
         m_applied.constants = false;
+        m_applied.buffersCurrent = false;
         return;
     }
     m_gl.BindBuffer(GL_UNIFORM_BUFFER, m_constantBuffer);
@@ -471,9 +489,11 @@ void OpenGLDevice::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t 
     if (!found || found->usage != BufferUsage::Vertex) {
         logging::error("gl", "that buffer is not a vertex buffer");
         m_vertexBindings[slot] = {};
+        m_applied.verticesCurrent = false;
         return;
     }
     m_vertexBindings[slot] = {buffer.id, offset};
+    m_applied.verticesCurrent = false;
 }
 
 void OpenGLDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
@@ -544,14 +564,29 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
     const Pipeline& pipeline = *found;
 
     if (m_applied.pipeline != m_pipeline) {
-        m_gl.UseProgram(pipeline.program);
-        applyState(pipeline);
+        const Pipeline* previous = m_pipelines.find(m_applied.pipeline);
+        if (!previous || previous->program != pipeline.program) {
+            m_gl.UseProgram(pipeline.program);
+            m_applied.samplersCurrent = false;
+        }
+        applyState(pipeline, previous);
         m_applied.pipeline = m_pipeline;
         m_applied.baseInstance = -1;
+        m_applied.verticesCurrent = false;
     }
-    bindSamplers(pipeline);
-    bindBuffers();
-    if (!bindVertexBuffers(pipeline, firstInstance)) return nullptr;
+    if (!m_applied.samplersCurrent) {
+        bindSamplers(pipeline);
+        m_applied.samplersCurrent = true;
+    }
+    if (!m_applied.buffersCurrent) {
+        bindBuffers();
+        m_applied.buffersCurrent = true;
+    }
+    if (!m_applied.verticesCurrent || m_applied.firstInstance != firstInstance) {
+        if (!bindVertexBuffers(pipeline, firstInstance)) return nullptr;
+        m_applied.verticesCurrent = true;
+        m_applied.firstInstance = firstInstance;
+    }
     if (pipeline.baseInstance >= 0 && m_applied.baseInstance != firstInstance) {
         m_gl.Uniform1i(pipeline.baseInstance, static_cast<GLint>(firstInstance));
         m_applied.baseInstance = firstInstance;
