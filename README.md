@@ -12,7 +12,7 @@ Use it if you want to control how things get drawn without writing raw Vulkan (f
 - **Control.** You set up your own pipelines, render passes and binding slots.
 - **Runtime shaders.** Hand [Slang](https://github.com/shader-slang/slang) or HLSL to `ShaderCompiler::compile` at runtime and use that on any backend.
 - **Less boilerplate.** Stratus deals with the swapchain, memory, image layouts and barriers.
-- **Your window, or none.** Use whatever window library you like, or run without a window. There's an optional [Dear ImGui](https://github.com/ocornut/imgui) renderer if you want one. For React-style UI, [creact](https://github.com/getcreact/Creact) works through the [creact-stratus](https://github.com/Linifadomra/creact-stratus) backend.
+- **Windowing.** Use whatever window library you like, or run without a window. There's an optional [Dear ImGui](https://github.com/ocornut/imgui) renderer if you want one. For React-style UI, [creact](https://github.com/getcreact/Creact) works through the [creact-stratus](https://github.com/Linifadomra/creact-stratus) backend.
 
 ### Platforms
 
