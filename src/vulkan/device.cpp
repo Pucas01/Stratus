@@ -213,7 +213,9 @@ void VulkanDevice::chooseDepthFormat() {
 }
 
 bool VulkanDevice::createAllocator() {
+    constexpr VkDeviceSize kAllocatorBlockBytes = 32 * 1024 * 1024;
     VmaAllocatorCreateInfo info{};
+    info.preferredLargeHeapBlockSize = kAllocatorBlockBytes;
     info.instance = m_instance.instance;
     info.physicalDevice = m_device.physical_device.physical_device;
     info.device = m_device.device;

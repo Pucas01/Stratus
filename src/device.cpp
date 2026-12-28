@@ -37,7 +37,7 @@ void CommandList::setAccelerationStructure(AccelerationStructureHandle) {
     logging::error("device", "this backend has no ray tracing");
 }
 
-AccelerationStructureHandle Device::createAccelerationStructure(uint32_t) {
+AccelerationStructureHandle Device::createAccelerationStructure(uint32_t, uint32_t) {
     logging::error("device", "this backend has no ray tracing");
     return {};
 }

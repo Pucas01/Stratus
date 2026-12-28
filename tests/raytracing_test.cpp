@@ -49,7 +49,8 @@ int main(int argc, char** argv) {
     const stratus::ShaderHandle shader =
         example::loadShader(*device, stratus::ShaderStage::Compute, "test_rays.comp.spv", "csMain");
     const stratus::PipelineHandle pipeline = device->createComputePipeline({.shader = shader});
-    const stratus::AccelerationStructureHandle scene = device->createAccelerationStructure(4);
+    const stratus::AccelerationStructureHandle scene = device->createAccelerationStructure(
+        kOpaqueTriangles, kTriangles.size() / 9 - kOpaqueTriangles);
     const stratus::TextureHandle output = device->createTexture(
         {.width = kSize, .height = kSize, .renderTarget = true, .storage = true});
     if (!pipeline || !scene || !output) return 1;
@@ -77,7 +78,7 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 3; ++i) {
         passed &= frame([&](stratus::CommandList& commands) {
             built = commands.buildAccelerationStructure(scene, kTriangles, kOpaqueTriangles);
-            rebuilt = commands.buildAccelerationStructure(scene, kTriangles);
+            rebuilt = commands.buildAccelerationStructure(scene, kTriangles, kOpaqueTriangles);
             trace(commands);
         });
         passed &= expect(built && !rebuilt, "one build per frame");

@@ -719,8 +719,10 @@ public:
     /// @name Destruction
     /// Resources are released once the GPU is done with them.
     /// @{
-    /// @brief Makes room for up to maxTriangles. Needs DeviceLimits::rayQuery.
-    virtual AccelerationStructureHandle createAccelerationStructure(uint32_t maxTriangles);
+    /// @brief Makes room for that many opaque and non-opaque triangles.
+    /// Needs DeviceLimits::rayQuery.
+    virtual AccelerationStructureHandle createAccelerationStructure(uint32_t maxOpaque,
+                                                                    uint32_t maxNonOpaque = 0);
     virtual void destroy(AccelerationStructureHandle structure);
     virtual void destroy(BufferHandle buffer) = 0;
     virtual void destroy(TextureHandle texture) = 0;

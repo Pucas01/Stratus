@@ -57,9 +57,8 @@ instanceDescriptor(uint32_t count, MTL::Buffer* instances, MTL::AccelerationStru
 
 bool MetalDevice::createEmptyScene() {
     if (__builtin_available(macOS 11.0, iOS 14.0, *)) {
-        const auto dummyInstances =
-            own(m_device->newBuffer(sizeof(MTL::AccelerationStructureInstanceDescriptor),
-                                    MTL::ResourceStorageModeShared));
+        const auto dummyInstances = own(m_device->newBuffer(
+            sizeof(MTL::AccelerationStructureInstanceDescriptor), MTL::ResourceStorageModeShared));
         if (!check(dummyInstances.get(), nullptr, "newBuffer")) return false;
         std::memset(dummyInstances->contents(), 0,
                     sizeof(MTL::AccelerationStructureInstanceDescriptor));
@@ -69,9 +68,9 @@ bool MetalDevice::createEmptyScene() {
             m_device->accelerationStructureSizes(descriptor.get());
         m_emptyScene = own(m_device->newAccelerationStructure(sizes.accelerationStructureSize));
         if (!check(m_emptyScene.get(), nullptr, "newAccelerationStructure")) return false;
-        const auto scratch = own(m_device->newBuffer(
-            std::max<NS::UInteger>(sizes.buildScratchBufferSize, 256),
-            MTL::ResourceStorageModePrivate));
+        const auto scratch =
+            own(m_device->newBuffer(std::max<NS::UInteger>(sizes.buildScratchBufferSize, 256),
+                                    MTL::ResourceStorageModePrivate));
         if (!check(scratch.get(), nullptr, "newBuffer")) return false;
 
         MTL::CommandBuffer* commands = m_queue->commandBuffer();
@@ -87,19 +86,24 @@ bool MetalDevice::createEmptyScene() {
     return false;
 }
 
-AccelerationStructureHandle MetalDevice::createAccelerationStructure(uint32_t maxTriangles) {
+AccelerationStructureHandle MetalDevice::createAccelerationStructure(uint32_t maxOpaque,
+                                                                     uint32_t maxNonOpaque) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
-    if (!m_limits.rayQuery || maxTriangles == 0) {
+    const uint32_t capacity = maxOpaque + maxNonOpaque;
+    if (!m_limits.rayQuery || capacity == 0) {
         logging::error("metal", "this device cannot make an acceleration structure");
         return {};
     }
 
     if (__builtin_available(macOS 11.0, iOS 14.0, *)) {
-        const auto opaqueGeometry = triangleGeometry(nullptr, 0, maxTriangles, true);
-        const auto nonOpaqueGeometry = triangleGeometry(nullptr, 0, maxTriangles, false);
-        NS::Object* geometries[2] = {opaqueGeometry.get(), nonOpaqueGeometry.get()};
-        const auto bottomDescriptor = primitiveDescriptor(geometries, 2);
+        const auto opaqueGeometry = triangleGeometry(nullptr, 0, maxOpaque, true);
+        const auto nonOpaqueGeometry = triangleGeometry(nullptr, 0, maxNonOpaque, false);
+        NS::Object* geometries[2] = {};
+        uint32_t geometryCount = 0;
+        if (maxOpaque > 0) geometries[geometryCount++] = opaqueGeometry.get();
+        if (maxNonOpaque > 0) geometries[geometryCount++] = nonOpaqueGeometry.get();
+        const auto bottomDescriptor = primitiveDescriptor(geometries, geometryCount);
         const MTL::AccelerationStructureSizes bottomSizes =
             m_device->accelerationStructureSizes(bottomDescriptor.get());
 
@@ -111,23 +115,21 @@ AccelerationStructureHandle MetalDevice::createAccelerationStructure(uint32_t ma
             {bottomSizes.buildScratchBufferSize, topSizes.buildScratchBufferSize, 256});
 
         Scene scene;
-        scene.maxTriangles = maxTriangles;
+        scene.maxOpaque = maxOpaque;
+        scene.maxNonOpaque = maxNonOpaque;
+        scene.scratch = own(m_device->newBuffer(scratchBytes, MTL::ResourceStorageModePrivate));
+        scene.bottom =
+            own(m_device->newAccelerationStructure(bottomSizes.accelerationStructureSize));
+        scene.top = own(m_device->newAccelerationStructure(topSizes.accelerationStructureSize));
+        bool made = scene.scratch && scene.bottom && scene.top;
         for (SceneFrame& frame : scene.frames) {
-            frame.vertices = own(m_device->newBuffer(size_t{maxTriangles} * kTriangleBytes,
+            frame.vertices = own(m_device->newBuffer(size_t{capacity} * kTriangleBytes,
                                                      MTL::ResourceStorageModeShared));
             frame.instances =
                 own(m_device->newBuffer(sizeof(MTL::AccelerationStructureInstanceDescriptor),
                                         MTL::ResourceStorageModeShared));
-            frame.scratch = own(m_device->newBuffer(scratchBytes, MTL::ResourceStorageModePrivate));
-            frame.bottom =
-                own(m_device->newAccelerationStructure(bottomSizes.accelerationStructureSize));
-            frame.top =
-                own(m_device->newAccelerationStructure(topSizes.accelerationStructureSize));
-            if (!frame.vertices || !frame.instances || !frame.scratch || !frame.bottom ||
-                !frame.top) {
-                logging::error("metal", "could not allocate acceleration structure buffers");
-                return {};
-            }
+            made = made && frame.vertices && frame.instances;
+            if (!made) break;
 
             MTL::AccelerationStructureInstanceDescriptor instance{};
             instance.transformationMatrix = identityTransform();
@@ -136,6 +138,10 @@ AccelerationStructureHandle MetalDevice::createAccelerationStructure(uint32_t ma
             instance.intersectionFunctionTableOffset = 0;
             instance.accelerationStructureIndex = 0;
             std::memcpy(frame.instances->contents(), &instance, sizeof(instance));
+        }
+        if (!made) {
+            logging::error("metal", "could not allocate acceleration structure buffers");
+            return {};
         }
 
         return {m_scenes.insert(std::move(scene))};
@@ -160,13 +166,13 @@ bool MetalDevice::buildAccelerationStructure(AccelerationStructureHandle structu
     const AutoreleasePool pool;
     Scene* found = m_scenes.find(structure.id);
     if (!m_recording || m_encoder || !found) {
-        logging::error(
-            "metal", "an acceleration structure is built inside a frame, outside a render pass");
+        logging::error("metal",
+                       "an acceleration structure is built inside a frame, outside a render pass");
         return false;
     }
     Scene& scene = *found;
     SceneFrame& frame = scene.frames[m_frameIndex];
-    if (frame.builtFrame == m_frameNumber) {
+    if (scene.builtFrame == m_frameNumber) {
         logging::error("metal", "an acceleration structure is built once per frame");
         return false;
     }
@@ -175,16 +181,15 @@ bool MetalDevice::buildAccelerationStructure(AccelerationStructureHandle structu
         return false;
     }
     const uint32_t total = static_cast<uint32_t>(positions.size() / kFloatsPerTriangle);
-    if (total > scene.maxTriangles) {
+    const uint32_t opaque = std::min(opaqueTriangles, total);
+    const uint32_t nonOpaque = total - opaque;
+    if (opaque > scene.maxOpaque || nonOpaque > scene.maxNonOpaque) {
         logging::error("metal", "too many triangles for this acceleration structure");
         return false;
     }
-    const uint32_t opaque = std::min(opaqueTriangles, total);
-    const uint32_t nonOpaque = total - opaque;
 
     if (!positions.empty())
-        std::memcpy(frame.vertices->contents(), positions.data(),
-                    positions.size() * sizeof(float));
+        std::memcpy(frame.vertices->contents(), positions.data(), positions.size() * sizeof(float));
 
     if (__builtin_available(macOS 11.0, iOS 14.0, *)) {
         NS::Object* geometries[2] = {};
@@ -197,26 +202,26 @@ bool MetalDevice::buildAccelerationStructure(AccelerationStructureHandle structu
             geometries[geometryCount++] = opaqueGeometry.get();
         }
         if (nonOpaque > 0) {
-            nonOpaqueGeometry = triangleGeometry(
-                frame.vertices.get(), size_t{opaque} * kTriangleBytes, nonOpaque, false);
+            nonOpaqueGeometry = triangleGeometry(frame.vertices.get(),
+                                                 size_t{opaque} * kTriangleBytes, nonOpaque, false);
             geometries[geometryCount++] = nonOpaqueGeometry.get();
         }
 
         const auto bottomDescriptor = primitiveDescriptor(geometries, geometryCount);
         const auto topDescriptor =
-            instanceDescriptor(total > 0 ? 1 : 0, frame.instances.get(), frame.bottom.get());
+            instanceDescriptor(total > 0 ? 1 : 0, frame.instances.get(), scene.bottom.get());
 
         endComputePass();
         MTL::AccelerationStructureCommandEncoder* encoder =
             m_commands->accelerationStructureCommandEncoder();
         if (!check(encoder, nullptr, "accelerationStructureCommandEncoder")) return false;
-        encoder->buildAccelerationStructure(frame.bottom.get(), bottomDescriptor.get(),
-                                            frame.scratch.get(), 0);
-        encoder->buildAccelerationStructure(frame.top.get(), topDescriptor.get(),
-                                            frame.scratch.get(), 0);
+        encoder->buildAccelerationStructure(scene.bottom.get(), bottomDescriptor.get(),
+                                            scene.scratch.get(), 0);
+        encoder->buildAccelerationStructure(scene.top.get(), topDescriptor.get(),
+                                            scene.scratch.get(), 0);
         encoder->endEncoding();
 
-        frame.builtFrame = m_frameNumber;
+        scene.builtFrame = m_frameNumber;
         if (m_boundScene == structure.id) m_dirtyScene = true;
         return true;
     }

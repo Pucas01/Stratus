@@ -354,10 +354,8 @@ void MetalDevice::setPipeline(PipelineHandle pipeline) {
     }
     m_encoder->setRenderPipelineState(state->state.get());
     m_encoder->setDepthStencilState(state->depthStencil.get());
-    if (!previous || previous->cull != state->cull)
-        m_encoder->setCullMode(state->cull);
-    if (!previous || previous->fill != state->fill)
-        m_encoder->setTriangleFillMode(state->fill);
+    if (!previous || previous->cull != state->cull) m_encoder->setCullMode(state->cull);
+    if (!previous || previous->fill != state->fill) m_encoder->setTriangleFillMode(state->fill);
     if (!previous || previous->depthClip != state->depthClip)
         m_encoder->setDepthClipMode(state->depthClip);
     if (!previous || previous->depthBias != state->depthBias ||
@@ -507,12 +505,10 @@ template <typename SetTexture, typename SetSampler, typename SetBuffer, typename
 void MetalDevice::bindResources(const ResourceMask& mask, bool checkTargets,
                                 SetTexture&& setTexture, SetSampler&& setSampler,
                                 SetBuffer&& setBuffer, SetBytes&& setBytes) {
-    forEachBit(mask.textures, [&](uint32_t slot) {
-        setTexture(resolveTextureBinding(slot, checkTargets), slot);
-    });
-    forEachBit(mask.samplers, [&](uint32_t slot) {
-        setSampler(resolveSamplerBinding(slot), slot);
-    });
+    forEachBit(mask.textures,
+               [&](uint32_t slot) { setTexture(resolveTextureBinding(slot, checkTargets), slot); });
+    forEachBit(mask.samplers,
+               [&](uint32_t slot) { setSampler(resolveSamplerBinding(slot), slot); });
     forEachBit(mask.storageBuffers, [&](uint32_t slot) {
         const BufferBinding& binding = m_boundBuffers[slot];
         setBuffer(binding.handle ? binding.handle : m_defaultBufferHandle,
@@ -523,8 +519,7 @@ void MetalDevice::bindResources(const ResourceMask& mask, bool checkTargets,
         setBuffer(binding.handle ? binding.handle : m_defaultUniformHandle,
                   binding.handle ? binding.offset : 0, kUniformBufferBase + slot);
     });
-    if (mask.constantBytes)
-        setBytes(m_constants.data(), mask.constantBytes, kConstantBufferIndex);
+    if (mask.constantBytes) setBytes(m_constants.data(), mask.constantBytes, kConstantBufferIndex);
 }
 
 void MetalDevice::flushBindings(const Pipeline& pipeline) {
@@ -608,9 +603,9 @@ void MetalDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint3
     }
     if (indexCount == 0 || instanceCount == 0 || !prepareDraw()) return;
     const bool small = m_indexType == IndexType::Uint16;
-    const NS::UInteger offset = m_indexBuffer.offset +
-                                NS::UInteger{firstIndex} *
-                                    (small ? sizeof(uint16_t) : sizeof(uint32_t));
+    const NS::UInteger offset =
+        m_indexBuffer.offset +
+        NS::UInteger{firstIndex} * (small ? sizeof(uint16_t) : sizeof(uint32_t));
     m_encoder->drawIndexedPrimitives(m_activePipeline->primitive, indexCount,
                                      small ? MTL::IndexTypeUInt16 : MTL::IndexTypeUInt32,
                                      m_indexBuffer.handle, offset, instanceCount, vertexOffset,
@@ -675,10 +670,9 @@ void MetalDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
             MTL::AccelerationStructure* top = m_emptyScene.get();
             MTL::AccelerationStructure* bottom = nullptr;
             if (const Scene* found = m_scenes.find(m_boundScene)) {
-                const SceneFrame& frame = found->frames[m_frameIndex];
-                if (frame.builtFrame == m_frameNumber && frame.top && frame.bottom) {
-                    top = frame.top.get();
-                    bottom = frame.bottom.get();
+                if (found->builtFrame == m_frameNumber && found->top && found->bottom) {
+                    top = found->top.get();
+                    bottom = found->bottom.get();
                 }
             }
             if (top) encoder->setAccelerationStructure(top, kAccelerationStructureIndex);

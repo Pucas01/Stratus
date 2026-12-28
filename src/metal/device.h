@@ -68,7 +68,8 @@ public:
     ShaderHandle createShader(const ShaderDesc& desc) override;
     PipelineHandle createPipeline(const PipelineDesc& desc) override;
     PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override;
-    AccelerationStructureHandle createAccelerationStructure(uint32_t maxTriangles) override;
+    AccelerationStructureHandle createAccelerationStructure(uint32_t maxOpaque,
+                                                            uint32_t maxNonOpaque) override;
     void destroy(AccelerationStructureHandle structure) override;
     void destroy(BufferHandle buffer) override;
     void destroy(TextureHandle texture) override;
@@ -185,15 +186,16 @@ private:
     struct SceneFrame {
         NS::SharedPtr<MTL::Buffer> vertices;
         NS::SharedPtr<MTL::Buffer> instances;
+    };
+
+    struct Scene {
+        uint32_t maxOpaque = 0;
+        uint32_t maxNonOpaque = 0;
+        std::array<SceneFrame, kFramesInFlight> frames;
         NS::SharedPtr<MTL::Buffer> scratch;
         NS::SharedPtr<MTL::AccelerationStructure> bottom;
         NS::SharedPtr<MTL::AccelerationStructure> top;
         uint64_t builtFrame = 0;
-    };
-
-    struct Scene {
-        uint32_t maxTriangles = 0;
-        std::array<SceneFrame, kFramesInFlight> frames;
     };
 
     struct BufferBinding {
@@ -252,9 +254,7 @@ private:
     TextureHandle makeTexture(const TextureDesc& desc);
     void emitPushGroup(const char* name);
     void emitPopGroup();
-    bool canSample() const {
-        return m_encoder ? m_supportsDrawTimers : m_supportsStageTimers;
-    }
+    bool canSample() const { return m_encoder ? m_supportsDrawTimers : m_supportsStageTimers; }
 
     bool init(const DeviceDesc& desc);
     void initBinaryArchive(const char* cacheDirectory);
@@ -287,7 +287,7 @@ private:
         m_activePipeline = nullptr;
         m_pipelineMatchesPass = false;
     }
-    void markDirty(uint32_t DirtyMask::*field, uint32_t mask) {
+    void markDirty(uint32_t DirtyMask::* field, uint32_t mask) {
         m_dirtyVertex.*field |= mask;
         m_dirtyFragment.*field |= mask;
         m_dirtyCompute.*field |= mask;

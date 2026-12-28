@@ -9,12 +9,13 @@ namespace {
 
 constexpr VkDeviceSize kScratchAlignment = 256;
 constexpr VkDeviceSize kTriangleBytes = 9 * sizeof(float);
+constexpr VkDeviceSize kDedicatedBytes = 1024 * 1024;
 
-void buildBarrier(VkCommandBuffer commands, VkPipelineStageFlags2 destination,
-                  VkAccessFlags2 access) {
+void buildBarrier(VkCommandBuffer commands, VkPipelineStageFlags2 source,
+                  VkPipelineStageFlags2 destination, VkAccessFlags2 access) {
     VkMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    barrier.srcStageMask = source;
     barrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     barrier.dstStageMask = destination;
     barrier.dstAccessMask = access;
@@ -80,6 +81,8 @@ bool VulkanDevice::createRayBuffer(RayBuffer& buffer, VkDeviceSize size, VkBuffe
         allocation.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
                            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
 
+    if (size >= kDedicatedBytes) allocation.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+
     VmaAllocationInfo allocated{};
     if (!check(vmaCreateBufferWithAlignment(m_allocator, &info, &allocation, kScratchAlignment,
                                             &buffer.handle, &buffer.allocation, &allocated),
@@ -95,29 +98,31 @@ bool VulkanDevice::createRayBuffer(RayBuffer& buffer, VkDeviceSize size, VkBuffe
 }
 
 void VulkanDevice::destroyScene(Scene& scene) {
-    for (SceneFrame& frame : scene.frames) {
-        for (VkAccelerationStructureKHR structure : {frame.bottom, frame.top})
-            if (structure) vkDestroyAccelerationStructureKHR(m_device.device, structure, nullptr);
-        for (RayBuffer* buffer : {&frame.vertices, &frame.bottomStorage, &frame.topStorage,
-                                  &frame.instances, &frame.scratch})
+    for (VkAccelerationStructureKHR structure : {scene.bottom, scene.top})
+        if (structure) vkDestroyAccelerationStructureKHR(m_device.device, structure, nullptr);
+    for (RayBuffer* buffer : {&scene.bottomStorage, &scene.topStorage, &scene.scratch})
+        vmaDestroyBuffer(m_allocator, buffer->handle, buffer->allocation);
+    for (SceneFrame& frame : scene.frames)
+        for (RayBuffer* buffer : {&frame.vertices, &frame.instances})
             vmaDestroyBuffer(m_allocator, buffer->handle, buffer->allocation);
-        frame = {};
-    }
+    scene = {};
 }
 
-AccelerationStructureHandle VulkanDevice::createAccelerationStructure(uint32_t maxTriangles) {
+AccelerationStructureHandle VulkanDevice::createAccelerationStructure(uint32_t maxOpaque,
+                                                                      uint32_t maxNonOpaque) {
     const std::lock_guard lock(m_mutex);
-    if (!m_limits.rayQuery || maxTriangles == 0) {
+    const uint32_t capacity = maxOpaque + maxNonOpaque;
+    if (!m_limits.rayQuery || capacity == 0) {
         logging::error("vk", "this device cannot make an acceleration structure");
         return {};
     }
 
     Scene scene;
-    scene.maxTriangles = maxTriangles;
-    const std::array triangles{triangleGeometry(0, maxTriangles),
-                               triangleGeometry(0, maxTriangles)};
+    scene.maxOpaque = maxOpaque;
+    scene.maxNonOpaque = maxNonOpaque;
+    const std::array triangles{triangleGeometry(0, capacity), triangleGeometry(0, capacity)};
     const std::array instances{instanceGeometry(0)};
-    const std::array triangleCounts{maxTriangles, maxTriangles};
+    const std::array triangleCounts{maxOpaque, maxNonOpaque};
     const std::array instanceCounts{1u};
     const auto sizesOf = [&](VkAccelerationStructureTypeKHR type,
                              std::span<const VkAccelerationStructureGeometryKHR> geometries,
@@ -149,22 +154,22 @@ AccelerationStructureHandle VulkanDevice::createAccelerationStructure(uint32_t m
     constexpr VkBufferUsageFlags kInput =
         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     constexpr VkBufferUsageFlags kStorage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
-    for (SceneFrame& frame : scene.frames) {
-        if (!createRayBuffer(frame.vertices, maxTriangles * kTriangleBytes, kInput, true) ||
-            !createRayBuffer(frame.instances, sizeof(VkAccelerationStructureInstanceKHR), kInput,
-                             true) ||
-            !createRayBuffer(frame.bottomStorage, bottom.accelerationStructureSize, kStorage,
-                             false) ||
-            !createRayBuffer(frame.topStorage, top.accelerationStructureSize, kStorage, false) ||
-            !createRayBuffer(frame.scratch, std::max(bottom.buildScratchSize, top.buildScratchSize),
-                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false) ||
-            !create(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, frame.bottomStorage,
-                    bottom.accelerationStructureSize, frame.bottom) ||
-            !create(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, frame.topStorage,
-                    top.accelerationStructureSize, frame.top)) {
-            destroyScene(scene);
-            return {};
-        }
+    bool made =
+        createRayBuffer(scene.bottomStorage, bottom.accelerationStructureSize, kStorage, false) &&
+        createRayBuffer(scene.topStorage, top.accelerationStructureSize, kStorage, false) &&
+        createRayBuffer(scene.scratch, std::max(bottom.buildScratchSize, top.buildScratchSize),
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false) &&
+        create(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, scene.bottomStorage,
+               bottom.accelerationStructureSize, scene.bottom) &&
+        create(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, scene.topStorage,
+               top.accelerationStructureSize, scene.top);
+    for (SceneFrame& frame : scene.frames)
+        made = made && createRayBuffer(frame.vertices, capacity * kTriangleBytes, kInput, true) &&
+               createRayBuffer(frame.instances, sizeof(VkAccelerationStructureInstanceKHR), kInput,
+                               true);
+    if (!made) {
+        destroyScene(scene);
+        return {};
     }
 
     return {m_scenes.insert(std::move(scene))};
@@ -185,15 +190,16 @@ bool VulkanDevice::buildAccelerationStructure(AccelerationStructureHandle handle
     const std::lock_guard lock(m_mutex);
     auto* found = m_scenes.find(handle.id);
     const size_t triangles = positions.size() / 9;
+    const size_t opaqueCount = std::min<size_t>(opaqueTriangles, triangles);
     if (!m_recording || m_inPass || !found || positions.size() % 9 != 0 ||
-        triangles > found->maxTriangles) {
+        opaqueCount > found->maxOpaque || triangles - opaqueCount > found->maxNonOpaque) {
         logging::error("vk", "acceleration structure build needs a frame, outside a render pass, "
                              "and whole triangles that fit");
         return false;
     }
 
     SceneFrame& frame = found->frames[m_frameIndex];
-    if (frame.builtFrame == m_frameSerial) {
+    if (found->builtFrame == m_frameSerial) {
         logging::error("vk", "an acceleration structure can only be built once per frame");
         return false;
     }
@@ -202,7 +208,7 @@ bool VulkanDevice::buildAccelerationStructure(AccelerationStructureHandle handle
 
     VkAccelerationStructureDeviceAddressInfoKHR addressInfo{};
     addressInfo.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
-    addressInfo.accelerationStructure = frame.bottom;
+    addressInfo.accelerationStructure = found->bottom;
     VkAccelerationStructureInstanceKHR instance{};
     instance.transform.matrix[0][0] = 1.0f;
     instance.transform.matrix[1][1] = 1.0f;
@@ -221,31 +227,39 @@ bool VulkanDevice::buildAccelerationStructure(AccelerationStructureHandle handle
                            const VkAccelerationStructureBuildRangeInfoKHR* ranges) {
         VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(type, geometries);
         info.dstAccelerationStructure = structure;
-        info.scratchData.deviceAddress = frame.scratch.address;
+        info.scratchData.deviceAddress = found->scratch.address;
         vkCmdBuildAccelerationStructuresKHR(commands, 1, &info, &ranges);
     };
 
     const uint32_t total = static_cast<uint32_t>(triangles);
-    const uint32_t opaque = std::min(opaqueTriangles, total);
-    const uint32_t maxTriangles = found->maxTriangles;
-    std::array geometries{triangleGeometry(frame.vertices.address, maxTriangles),
-                          triangleGeometry(frame.vertices.address, maxTriangles)};
+    const uint32_t opaque = static_cast<uint32_t>(opaqueCount);
+    const uint32_t capacity = found->maxOpaque + found->maxNonOpaque;
+    std::array geometries{triangleGeometry(frame.vertices.address, capacity),
+                          triangleGeometry(frame.vertices.address, capacity)};
     geometries[1].flags = 0;
     const std::array<VkAccelerationStructureBuildRangeInfoKHR, 2> bottomRanges{{
         {opaque, 0, 0, 0},
         {total - opaque, static_cast<uint32_t>(opaque * kTriangleBytes), 0, 0},
     }};
-    build(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, geometries, frame.bottom,
+    buildBarrier(commands,
+                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                     VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                 VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                 VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR |
+                     VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+    build(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, geometries, found->bottom,
           bottomRanges.data());
     buildBarrier(commands, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                 VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                  VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR |
                      VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
     const std::array topGeometry{instanceGeometry(frame.instances.address)};
     const VkAccelerationStructureBuildRangeInfoKHR topRange{1, 0, 0, 0};
-    build(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, topGeometry, frame.top, &topRange);
-    buildBarrier(commands, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+    build(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, topGeometry, found->top, &topRange);
+    buildBarrier(commands, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                  VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
-    frame.builtFrame = m_frameSerial;
+    found->builtFrame = m_frameSerial;
     return true;
 }
 
@@ -256,7 +270,7 @@ void VulkanDevice::setAccelerationStructure(AccelerationStructureHandle handle) 
 
 bool VulkanDevice::isSceneBuilt() const {
     const auto* found = m_scenes.find(m_boundScene);
-    return found && found->frames[m_frameIndex].builtFrame == m_frameSerial;
+    return found && found->builtFrame == m_frameSerial;
 }
 
 void VulkanDevice::writeAccelerationStructure(VkDescriptorSet set) {
@@ -266,7 +280,7 @@ void VulkanDevice::writeAccelerationStructure(VkDescriptorSet set) {
     VkWriteDescriptorSetAccelerationStructureKHR structure{};
     structure.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
     structure.accelerationStructureCount = 1;
-    structure.pAccelerationStructures = &found->frames[m_frameIndex].top;
+    structure.pAccelerationStructures = &found->top;
 
     VkWriteDescriptorSet write{};
     write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;

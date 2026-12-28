@@ -121,7 +121,8 @@ public:
                        std::span<const std::byte> data) override;
     bool generateMipmaps(TextureHandle texture) override;
     bool clearTexture(TextureHandle texture, Color value) override;
-    AccelerationStructureHandle createAccelerationStructure(uint32_t maxTriangles) override;
+    AccelerationStructureHandle createAccelerationStructure(uint32_t maxOpaque,
+                                                            uint32_t maxNonOpaque) override;
     void destroy(AccelerationStructureHandle structure) override;
     bool buildAccelerationStructure(AccelerationStructureHandle structure,
                                     std::span<const float> positions,
@@ -170,17 +171,18 @@ private:
     struct SceneFrame {
         RayBuffer vertices;
         RayBuffer instances;
+    };
+
+    struct Scene {
+        std::array<SceneFrame, kFramesInFlight> frames;
         RayBuffer bottomStorage;
         RayBuffer topStorage;
         RayBuffer scratch;
         VkAccelerationStructureKHR bottom = VK_NULL_HANDLE;
         VkAccelerationStructureKHR top = VK_NULL_HANDLE;
         uint64_t builtFrame = 0;
-    };
-
-    struct Scene {
-        std::array<SceneFrame, kFramesInFlight> frames;
-        uint32_t maxTriangles = 0;
+        uint32_t maxOpaque = 0;
+        uint32_t maxNonOpaque = 0;
     };
 
     struct Buffer {
