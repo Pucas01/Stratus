@@ -319,9 +319,10 @@ VulkanDevice::~VulkanDevice() {
             for (const Staging& staging : free)
                 vmaDestroyBuffer(m_allocator, staging.buffer, staging.allocation);
         if (m_allocator) vmaDestroyAllocator(m_allocator);
+        for (const std::unique_ptr<Recorder>& worker : m_workers)
+            worker->destroyRecorder();
+        destroyRecorder();
         for (Frame& frame : m_frames) {
-            for (VkDescriptorPool pool : frame.descriptorPools)
-                vkDestroyDescriptorPool(m_device.device, pool, nullptr);
             vkDestroySemaphore(m_device.device, frame.imageAcquired, nullptr);
             vkDestroyFence(m_device.device, frame.fence, nullptr);
             vkDestroyCommandPool(m_device.device, frame.pool, nullptr);

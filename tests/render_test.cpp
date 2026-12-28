@@ -696,6 +696,87 @@ bool runUpdateScene(stratus::Device& device, const char* backend, const Scene& s
     return passed;
 }
 
+constexpr int kParts = 8;
+constexpr int kPartFrames = 4;
+
+void drawStripe(stratus::CommandList& commands, const Scene& scene, int index) {
+    const float left = -0.9f + 0.2f * static_cast<float>(index);
+    const std::array<float, 4> color = index % 2 == 0 ? kSolidRed : kSolidGreen;
+    commands.beginRenderPass({.target = scene.first, .clear = false});
+    commands.pushGroup("stripe");
+    commands.setPipeline(scene.flat);
+    drawRect(commands, left, -0.8f, left + 0.35f, -0.4f, 0.0f, color);
+    commands.popGroup();
+    commands.endRenderPass();
+}
+
+void drawLayered(stratus::CommandList& commands, const Scene& scene) {
+    const LayerConstants constants{{kSize, kSize}, {2.0f, 2.0f}, 1.0f};
+    commands.beginRenderPass({.target = scene.second});
+    commands.setPipeline(scene.layers);
+    commands.setTexture(0, scene.layerTexture);
+    commands.setSampler(0, scene.nearest);
+    commands.setConstants(std::as_bytes(std::span(&constants, 1)));
+    commands.draw(3);
+    commands.endRenderPass();
+}
+
+void recordParts(stratus::Device& device, stratus::CommandList& commands, const Scene& scene,
+                 bool split) {
+    commands.beginRenderPass({.target = scene.first, .clearColor = {0, 0, 1, 1}});
+    drawTriangle(commands, scene);
+    commands.endRenderPass();
+
+    const auto draw = [&](stratus::CommandList& list, uint32_t part) {
+        if (part == kParts)
+            drawLayered(list, scene);
+        else
+            drawStripe(list, scene, static_cast<int>(part));
+    };
+    if (split) {
+        device.record(kParts + 1, draw);
+    } else {
+        for (uint32_t part = 0; part <= kParts; ++part)
+            draw(commands, part);
+    }
+
+    commands.beginRenderPass({.target = scene.first, .clear = false});
+    commands.setPipeline(scene.blit);
+    commands.setTexture(0, scene.second);
+    commands.setSampler(0, scene.nearest);
+    commands.setViewport({.width = kSize / 4, .height = kSize / 4});
+    commands.draw(3);
+    commands.endRenderPass();
+}
+
+bool runPartScene(stratus::Device& device, const char* backend, const Scene& scene,
+                  std::vector<Image>& images) {
+    Image single;
+    Image image;
+    bool passed = expect(render(
+                             device, scene.first,
+                             [&](stratus::CommandList& commands) {
+                                 recordParts(device, commands, scene, false);
+                             },
+                             single),
+                         backend, "single list did not render");
+    for (int frame = 0; frame < kPartFrames; ++frame) {
+        passed &= expect(render(
+                             device, scene.first,
+                             [&](stratus::CommandList& commands) {
+                                 recordParts(device, commands, scene, true);
+                             },
+                             image),
+                         backend, "recorded parts did not render");
+        passed &= expect(mismatches(single, image) == 0, backend,
+                         "recorded parts differ from the single list");
+    }
+    passed &= expect(!device.record(1, [](stratus::CommandList&, uint32_t) {}), backend,
+                     "recorded parts outside a frame");
+    images.push_back(image);
+    return passed;
+}
+
 bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>& images) {
     Scene scene;
     if (!expect(createScene(device, scene), backend, "could not create the scene")) return false;
@@ -824,6 +905,7 @@ bool runScenes(stratus::Device& device, const char* backend, std::vector<Image>&
     passed &= runRasterScenes(device, backend, scene, images);
     passed &= runUniformScenes(device, backend, scene, images);
     passed &= runUpdateScene(device, backend, scene, images);
+    passed &= runPartScene(device, backend, scene, images);
 
     device.waitIdle();
     return passed;

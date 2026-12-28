@@ -514,7 +514,7 @@ bool D3D12Device::generateMipmaps(TextureHandle texture) {
         logging::error("d3d12", "mipmaps cannot be generated for this texture");
         return false;
     }
-    return recordMipmaps(m_list.Get(), m_frames[m_frameIndex].views, *found);
+    return recordMipmaps(m_list.Get(), m_memory[m_frameIndex].views, *found);
 }
 
 ID3D12Resource* D3D12Device::resolveSamples(Texture& texture) {
@@ -594,13 +594,13 @@ bool D3D12Device::blit(const BlitDesc& desc) {
     const bool linear = desc.filter == Filter::Linear && isFilterable(input.shape.format);
     const BlitSource sample{pixels, viewFormat(input.shape.format), input.mapping, 0, 0};
     if (window)
-        return drawBlit(m_list.Get(), m_frames[m_frameIndex].views, sample,
+        return drawBlit(m_list.Get(), m_memory[m_frameIndex].views, sample,
                         m_backViews[m_backIndex], kWindowFormat, to, area, linear);
 
     ID3D12Resource* output = target->resource.Get();
     transition(m_list.Get(), output, kSampled, D3D12_RESOURCE_STATE_RENDER_TARGET, 0);
     const bool drawn =
-        drawBlit(m_list.Get(), m_frames[m_frameIndex].views, sample, target->rtv,
+        drawBlit(m_list.Get(), m_memory[m_frameIndex].views, sample, target->rtv,
                  viewFormat(outputShape.format), to, area, linear);
     transition(m_list.Get(), output, D3D12_RESOURCE_STATE_RENDER_TARGET, kSampled, 0);
     return drawn;

@@ -189,8 +189,6 @@ bool D3D12Device::init(const DeviceDesc& desc) {
                                                     IID_PPV_ARGS(&frame.allocator)),
                    "CreateCommandAllocator"))
             return false;
-        frame.views.init(m_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 16384);
-        frame.samplers.init(m_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048);
     }
     if (!check(m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
                                            m_frames[0].allocator.Get(), nullptr,
@@ -198,6 +196,8 @@ bool D3D12Device::init(const DeviceDesc& desc) {
                "CreateCommandList") ||
         !check(m_list->Close(), "Close"))
         return false;
+
+    initMemory(16384, 2048);
 
     if (!createRootSignatures()) return false;
     if (!m_headless) {

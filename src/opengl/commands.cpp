@@ -55,6 +55,17 @@ bool OpenGLDevice::resizeBackbuffer() {
     return true;
 }
 
+bool OpenGLDevice::record(uint32_t parts,
+    const std::function<void(CommandList&, uint32_t)>& draw) {
+    if (!m_recording || m_inPass) {
+        logging::error("gl", "parts are recorded during a frame, outside a render pass");
+        return false;
+    }
+    for (uint32_t part = 0; part < parts; ++part)
+        draw(*this, part);
+    return true;
+}
+
 CommandList* OpenGLDevice::beginFrame() {
     acquire();
     if (m_recording) {

@@ -202,6 +202,17 @@ WGPUTextureView WebGPUDevice::surfaceView() {
     return m_surfaceView;
 }
 
+bool WebGPUDevice::record(uint32_t parts,
+    const std::function<void(CommandList&, uint32_t)>& draw) {
+    if (!m_encoder || m_pass) {
+        logging::error("webgpu", "parts are recorded during a frame, outside a render pass");
+        return false;
+    }
+    for (uint32_t part = 0; part < parts; ++part)
+        draw(*this, part);
+    return true;
+}
+
 CommandList* WebGPUDevice::beginFrame() {
     if (m_encoder) {
         logging::error("webgpu", "a frame is already being recorded");

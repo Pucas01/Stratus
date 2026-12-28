@@ -105,7 +105,7 @@ BufferHandle MetalDevice::allocateBuffer(size_t size, BufferUsage usage, bool tr
     return {m_buffers.insert(std::move(buffer))};
 }
 
-MetalDevice::BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data) {
+BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data) {
     const BufferSlice slice =
         m_staging[m_frameIndex].reserve(BufferUsage::Storage, data.size(), [&](size_t capacity) {
             return allocateBuffer(capacity, BufferUsage::Storage, true,
@@ -190,24 +190,6 @@ bool MetalDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
         return false;
     }
     return uploadBuffer(found->handle.get(), offset, data);
-}
-
-BufferSlice MetalDevice::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
-    const std::lock_guard lock(m_mutex);
-    if (!m_recording || data.empty()) {
-        logging::error("metal", "transient data needs a frame and at least one byte");
-        return {};
-    }
-    const size_t padding = usage == BufferUsage::Uniform ? kMaxUniformBytes : 0;
-    const BufferSlice slice =
-        m_transient[m_frameIndex].reserve(usage, data.size(), [&](size_t capacity) {
-            const AutoreleasePool pool;
-            return allocateBuffer(capacity + padding, usage, true, MTL::ResourceStorageModeShared);
-        });
-    if (!slice) return {};
-    auto* contents = static_cast<std::byte*>(m_buffers.find(slice.buffer.id)->handle->contents());
-    std::memcpy(contents + slice.offset, data.data(), data.size());
-    return slice;
 }
 
 SamplerHandle MetalDevice::createSampler(const SamplerDesc& desc) {

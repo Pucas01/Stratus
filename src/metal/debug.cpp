@@ -53,7 +53,9 @@ void MetalDevice::resolveFrameTimers(uint32_t frameIndex, MTL::CommandBuffer* pr
     if (!m_gpuTimings || !previous || previous->status() != MTL::CommandBufferStatusCompleted)
         return;
 
-    const double start = previous->GPUStartTime();
+    const MTL::CommandBuffer* first = m_firstSubmitted[frameIndex].get();
+    const double start = first ? m_firstSubmitted[frameIndex]->GPUStartTime()
+                               : previous->GPUStartTime();
     const double end = previous->GPUEndTime();
     if (!(start > 0 && end > start)) return;
     const double frameMilliseconds = (end - start) * 1e3;
@@ -104,13 +106,8 @@ void MetalDevice::resolveFrameTimers(uint32_t frameIndex, MTL::CommandBuffer* pr
 }
 
 void MetalDevice::emitPushGroup(const char* name) {
-    const AutoreleasePool pool;
-    if (m_encoder) {
-        m_encoder->pushDebugGroup(metalString(name));
-    } else {
-        endActiveEncoders();
-        m_commands->pushDebugGroup(metalString(name));
-    }
+    if (!m_encoder) endActiveEncoders();
+    Recorder::emitPushGroup(name);
     if (m_gpuTimings) {
         TimerSpans& spans = m_timerSpans[m_frameIndex];
         if (!canSample())
@@ -124,22 +121,21 @@ void MetalDevice::emitPopGroup() {
     if (m_gpuTimings) {
         if (const auto query = m_timerSpans[m_frameIndex].close()) sampleTimestamp(*query);
     }
-    if (m_encoder) {
-        m_encoder->popDebugGroup();
-    } else {
-        endActiveEncoders();
-        m_commands->popDebugGroup();
-    }
+    if (!m_encoder) endActiveEncoders();
+    Recorder::emitPopGroup();
 }
 
 void MetalDevice::pushGroup(const char* name) {
     if (!m_recording || !name) return;
     m_groups.open(static_cast<bool>(m_encoder));
+    if (!m_encoder) m_openGroups.emplace_back(name);
     emitPushGroup(name);
 }
 
 void MetalDevice::popGroup() {
-    if (m_recording && m_groups.close(static_cast<bool>(m_encoder), "metal")) emitPopGroup();
+    if (!m_recording || !m_groups.close(static_cast<bool>(m_encoder), "metal")) return;
+    if (!m_encoder && !m_openGroups.empty()) m_openGroups.pop_back();
+    emitPopGroup();
 }
 
 MemoryStats MetalDevice::memoryStats() {

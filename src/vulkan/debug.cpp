@@ -107,16 +107,12 @@ void VulkanDevice::beginTiming() {
 
 void VulkanDevice::emitPushGroup(const char* name) {
     writeTimestamp(m_spans[m_frameIndex].open(name));
-    if (!vkCmdBeginDebugUtilsLabelEXT) return;
-    VkDebugUtilsLabelEXT label{};
-    label.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
-    label.pLabelName = name;
-    vkCmdBeginDebugUtilsLabelEXT(m_frames[m_frameIndex].commands, &label);
+    Recorder::emitPushGroup(name);
 }
 
 void VulkanDevice::emitPopGroup() {
     writeTimestamp(m_spans[m_frameIndex].close());
-    if (vkCmdEndDebugUtilsLabelEXT) vkCmdEndDebugUtilsLabelEXT(m_frames[m_frameIndex].commands);
+    Recorder::emitPopGroup();
 }
 
 void VulkanDevice::pushGroup(const char* name) {

@@ -188,22 +188,6 @@ bool D3D12Device::updateBuffer(BufferHandle buffer, uint32_t offset,
     return true;
 }
 
-BufferSlice D3D12Device::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
-    const std::lock_guard lock(m_mutex);
-    if (!m_recording || data.empty()) {
-        logging::error("d3d12", "transient data needs a frame and at least one byte");
-        return {};
-    }
-    const size_t padding = usage == BufferUsage::Uniform ? kMaxUniformBytes : 0;
-    const BufferSlice slice =
-        m_frames[m_frameIndex].transient.reserve(usage, data.size(), [&](size_t capacity) {
-            return allocateBuffer(capacity + padding, usage, true);
-        });
-    if (!slice) return {};
-    std::memcpy(m_buffers.find(slice.buffer.id)->mapped + slice.offset, data.data(), data.size());
-    return slice;
-}
-
 SamplerHandle D3D12Device::createSampler(const SamplerDesc& desc) {
     const std::lock_guard lock(m_mutex);
     const float anisotropy = std::clamp(desc.maxAnisotropy, 1.0f, kMaxAnisotropy);

@@ -110,7 +110,8 @@ add_library(stratus STATIC
     src/device.cpp
     src/log.cpp
     src/shader/compiler.cpp
-    src/texture_format.cpp)
+    src/texture_format.cpp
+    src/worker_pool.cpp)
 add_library(stratus::stratus ALIAS stratus)
 
 target_include_directories(stratus PUBLIC include PRIVATE src)
@@ -131,6 +132,7 @@ elseif(APPLE)
         src/metal/device.cpp
         src/metal/implementation.cpp
         src/metal/raytracing.cpp
+        src/metal/recorder.cpp
         src/metal/resources.cpp
         src/metal/samples.cpp
         src/metal/textures.cpp
@@ -149,6 +151,7 @@ else()
         src/vulkan/debug.cpp
         src/vulkan/device.cpp
         src/vulkan/raytracing.cpp
+        src/vulkan/recorder.cpp
         src/vulkan/resources.cpp
         src/vulkan/swapchain.cpp
         src/vulkan/textures.cpp)
@@ -207,6 +210,7 @@ if(STRATUS_D3D12)
         src/d3d12/device.cpp
         src/d3d12/link.cpp
         src/d3d12/lower.cpp
+        src/d3d12/recorder.cpp
         src/d3d12/resources.cpp
         src/d3d12/textures.cpp
         src/d3d12/translate.cpp)

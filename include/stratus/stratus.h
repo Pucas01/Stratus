@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -765,6 +766,9 @@ public:
     /// @return The command list, or nullptr when there is nothing to draw into, such as a minimized
     /// window, or when the device is lost. Skip the frame then.
     virtual CommandList* beginFrame() = 0;
+    /// @brief Records parts of the frame, on several threads where the backend can.
+    virtual bool record(uint32_t parts,
+                        const std::function<void(CommandList& list, uint32_t part)>& draw) = 0;
     /// @brief Submits the frame and presents it to the window.
     /// @return False if there was no frame, or it could not be submitted or presented.
     virtual bool endFrame() = 0;

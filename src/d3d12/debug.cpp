@@ -7,8 +7,6 @@
 namespace stratus::d3d12 {
 namespace {
 
-constexpr UINT kAnsiEvent = 1;
-
 void setName(ID3D12Object* object, const char* name) {
     const int length = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
     if (!object || length <= 0) return;
@@ -112,24 +110,27 @@ void D3D12Device::endTiming() {
 
 void D3D12Device::emitPushGroup(const char* name) {
     writeTimestamp(m_spans[m_frameIndex].open(name));
-    m_list->BeginEvent(kAnsiEvent, name, static_cast<UINT>(std::strlen(name) + 1));
+    Recorder::emitPushGroup(name);
 }
 
 void D3D12Device::emitPopGroup() {
     writeTimestamp(m_spans[m_frameIndex].close());
-    m_list->EndEvent();
+    Recorder::emitPopGroup();
 }
 
 void D3D12Device::pushGroup(const char* name) {
     const std::lock_guard lock(m_mutex);
     if (!m_recording || !name) return;
     m_groups.open(m_inPass);
+    if (!m_inPass) m_openGroups.emplace_back(name);
     emitPushGroup(name);
 }
 
 void D3D12Device::popGroup() {
     const std::lock_guard lock(m_mutex);
-    if (m_recording && m_groups.close(m_inPass, "d3d12")) emitPopGroup();
+    if (!m_recording || !m_groups.close(m_inPass, "d3d12")) return;
+    if (!m_inPass && !m_openGroups.empty()) m_openGroups.pop_back();
+    emitPopGroup();
 }
 
 MemoryStats D3D12Device::memoryStats() {

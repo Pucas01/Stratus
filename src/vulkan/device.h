@@ -4,9 +4,11 @@
 #include "gpu_timer.h"
 #include "handle_table.h"
 #include "platform/iplatform.h"
+#include "recorder.h"
 #include "stratus/stratus.h"
 #include "texture_format.h"
 #include "transient_pool.h"
+#include "worker_pool.h"
 
 #include <VkBootstrap.h>
 #include <vk_mem_alloc.h>
@@ -25,45 +27,7 @@
 
 namespace stratus::vulkan {
 
-inline constexpr uint32_t kFramesInFlight = 2;
-inline constexpr uint32_t kSetsPerPool = 256;
-
-using BindingKey = std::array<uint32_t, std::max(kMaxTextureSlots, kMaxSamplerSlots)>;
-
-struct BindingKeyHash {
-    size_t operator()(const BindingKey& key) const {
-        const auto words = std::bit_cast<std::array<uint64_t, sizeof(BindingKey) / 8>>(key);
-        uint64_t hash = 0xCBF29CE484222325;
-        for (const uint64_t word : words)
-            hash = (hash ^ word) * 0x100000001B3;
-        return static_cast<size_t>(hash ^ (hash >> 32));
-    }
-};
-
-using SetCache = std::unordered_map<BindingKey, VkDescriptorSet, BindingKeyHash>;
-
-enum BindGroup : uint32_t {
-    kTextureGroup,
-    kSamplerGroup,
-    kBufferGroup,
-    kUniformGroup,
-    kBindGroupCount,
-};
-inline constexpr uint32_t kAllGroups = (1u << kBindGroupCount) - 1;
-inline constexpr uint32_t kRebindUniforms = 1u << kBindGroupCount;
-inline constexpr VkShaderStageFlags kConstantStages =
-    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-
-bool check(VkResult result, const char* what);
-
-static_assert(kAccelerationStructureBinding == kMaxBufferSlots + kMaxStorageTextureSlots);
-VkFormat textureFormat(TextureFormat format);
-VkImageAspectFlags depthAspects(VkFormat format);
-void transition(VkCommandBuffer commands, VkImage image, uint32_t layers, VkImageLayout from,
-                VkImageLayout to, VkImageAspectFlags aspects = VK_IMAGE_ASPECT_COLOR_BIT,
-                uint32_t baseLevel = 0, uint32_t levels = 1);
-
-class VulkanDevice final : public Device, public CommandList {
+class VulkanDevice final : public Device, public Recorder {
 public:
     static std::unique_ptr<Device> create(const DeviceDesc& desc);
     ~VulkanDevice() override;
@@ -101,22 +65,12 @@ public:
     void waitIdle() override;
     const char* adapterName() const override { return m_adapterName.c_str(); }
 
-    void beginRenderPass(const RenderPassDesc& desc) override;
-    void endRenderPass() override;
+    bool record(uint32_t parts,
+                const std::function<void(CommandList&, uint32_t)>& draw) override;
     void pushGroup(const char* name) override;
     void popGroup() override;
-    void setPipeline(PipelineHandle pipeline) override;
-    void setTexture(uint32_t slot, TextureHandle texture) override;
-    void setSampler(uint32_t slot, SamplerHandle sampler) override;
     void setStorageTexture(uint32_t slot, TextureHandle texture, uint32_t mipLevel) override;
     void dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ) override;
-    void setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
-    void setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
-    BufferSlice writeTransient(std::span<const std::byte> data, BufferUsage usage) override;
-    void setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) override;
-    void setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) override;
-    void setConstants(std::span<const std::byte> data) override;
-    void setStencilReference(uint8_t reference) override;
     bool updateTexture(TextureHandle texture, const TextureRegion& region,
                        std::span<const std::byte> data) override;
     bool generateMipmaps(TextureHandle texture) override;
@@ -131,12 +85,6 @@ public:
     bool blit(const BlitDesc& desc) override;
     ReadbackHandle readback(TextureHandle texture, std::span<const Rect> areas) override;
     ReadbackStatus collectReadback(ReadbackHandle readback, std::span<std::byte> pixels) override;
-    void setViewport(const Viewport& viewport) override;
-    void setScissor(const Rect& scissor) override;
-    void drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
-                     int32_t vertexOffset, uint32_t firstInstance) override;
-    void draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
-              uint32_t firstInstance) override;
 
 private:
     struct Staging {
@@ -157,8 +105,6 @@ private:
         VkCommandBuffer commands = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
-        std::vector<VkDescriptorPool> descriptorPools;
-        size_t activePool = 0;
     };
 
     struct RayBuffer {
@@ -235,15 +181,19 @@ private:
         uint32_t uniformSlots = 1;
     };
 
-    VulkanDevice() = default;
+    friend class Recorder;
+
+    Recorder* acquireWorker();
+
+    VulkanDevice() : Recorder(*this, true) {}
 
     BufferHandle makeBuffer(const BufferDesc& desc);
     TextureHandle makeTexture(const TextureDesc& desc);
     PipelineHandle makePipeline(const PipelineDesc& desc);
     PipelineHandle makeComputePipeline(const ComputePipelineDesc& desc);
     template <typename Handle> void setName(VkObjectType type, Handle object, const char* name);
-    void emitPushGroup(const char* name);
-    void emitPopGroup();
+    void emitPushGroup(const char* name) override;
+    void emitPopGroup() override;
     bool createTimers();
     void beginTiming();
     void writeTimestamp(std::optional<uint32_t> query);
@@ -273,28 +223,16 @@ private:
     void collectUploads();
     VkResult watch(VkResult result);
     void markLost();
-    void resetBindings();
-    bool flushBindings();
-    uint32_t sampledTexture(uint32_t slot, bool compute) const;
-    uint32_t boundSampler(uint32_t slot) const;
-    VkDescriptorSet cachedSet(uint32_t group);
-    bool prepareDraw();
-    bool isTarget(uint32_t texture) const;
     VkFormat depthFormatFor(TextureFormat format) const;
-    VkImageView bindDepthStencil(TextureHandle texture, VkExtent2D extent);
     void chooseDepthFormat();
     bool supportsSamples(const VkImageCreateInfo& info) const;
     TextureHandle createMultisampled(const TextureShape& shape);
-    VkImageView bindResolve(TextureHandle texture);
     bool createResolved(Texture& texture);
     void resolveSamples(VkCommandBuffer commands, const Texture& texture);
     bool writeMapped(const Buffer& buffer, size_t offset, std::span<const std::byte> data);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
                                 bool staging = false);
     bool canGenerateMipmaps(VkFormat format) const;
-    VkDescriptorSet allocateSet(VkDescriptorSetLayout layout);
-    void writeSet(uint32_t group, VkDescriptorSet set, bool compute = false,
-                  uint32_t uniformSlots = 1);
     void writeStorageTextures(VkDescriptorSet set);
     bool createRayBuffer(RayBuffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage,
                          bool mapped);
@@ -302,7 +240,6 @@ private:
     void writeAccelerationStructure(VkDescriptorSet set);
     bool isSceneBuilt() const;
     bool bindCompute();
-    bool isStorageBound(uint32_t texture) const;
     bool createStorageViews(Texture& texture, const VkImageViewCreateInfo& info);
     bool createAllocator();
     bool recreateSwapchain();
@@ -323,7 +260,6 @@ private:
     std::atomic<bool> m_lost = false;
     bool m_vsync = true;
     bool m_headless = false;
-    DebugGroups m_groups;
     std::vector<GpuTiming> m_timings;
     bool m_gpuTimings = false;
     double m_millisecondsPerTick = 0.0;
@@ -332,7 +268,6 @@ private:
     std::array<TimerSpans, kFramesInFlight> m_spans;
     bool m_hasMemoryBudget = false;
     DeviceLimits m_limits;
-    bool m_inPass = false;
     bool m_hasBc = false;
     bool m_hasAstc = false;
     float m_maxAnisotropy = 1.0f;
@@ -357,16 +292,12 @@ private:
     HandleTable<Readback> m_readbacks;
     std::array<std::vector<std::function<void()>>, kFramesInFlight> m_retired;
     std::vector<std::function<void()>> m_retiredOutsideFrame;
-    std::array<TransientPool, kFramesInFlight> m_transient;
     std::array<TransientPool, kFramesInFlight> m_staging;
     uint32_t m_imageIndex = 0;
     VkImageLayout m_imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     std::atomic<bool> m_swapchainDirty = false;
     bool m_compositorRotates = false;
     bool m_recording = false;
-    uint32_t m_target = 0;
-    std::array<uint32_t, kMaxColorTargets - 1> m_extraTargets{};
-    PassLayout m_passLayout;
     bool m_hasIndependentBlend = false;
     bool m_hasWireframe = false;
     bool m_hasCompute = false;
@@ -374,19 +305,8 @@ private:
     uint32_t groupSlots(uint32_t group) const;
     bool insideSlots(std::span<const uint32_t> words, bool& tracesRays,
                      uint32_t& uniformSlots) const;
-    uint32_t m_computePipeline = 0;
-    std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorage{};
-    std::array<uint32_t, kMaxStorageTextureSlots> m_boundStorageLevels{};
     TextureHandle m_defaultStorage;
     bool m_hasDepthClamp = false;
-    bool m_pipelineMatchesPass = false;
-    uint32_t m_pipeline = 0;
-    uint32_t m_vertexSlots = 0;
-    bool m_hasIndexBuffer = false;
-    bool m_passHasDepth = false;
-    VkExtent2D m_passExtent{};
-    uint32_t m_depthTarget = 0;
-    uint32_t m_resolveTarget = 0;
     VkSampleCountFlags m_sampleCounts = VK_SAMPLE_COUNT_1_BIT;
     VkFormat m_depthFormat = VK_FORMAT_UNDEFINED;
 
@@ -398,34 +318,21 @@ private:
     std::mutex m_stagingMutex;
     std::unordered_map<size_t, std::vector<Staging>> m_freeStaging;
     size_t m_freeStagingBytes = 0;
-    std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
-    std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
-    std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};
-    std::array<uint32_t, kMaxBufferSlots> m_boundOffsets{};
-    std::array<uint32_t, kMaxUniformSlots> m_boundUniforms{};
-    std::array<uint32_t, kMaxUniformSlots> m_boundUniformOffsets{};
-    std::array<bool, kMaxUniformSlots> m_uniformDynamic{};
-    std::array<size_t, kMaxUniformSlots> m_uniformSizes{};
     size_t m_maxUniformRange = 0;
-    uint32_t m_dirty = 0;
-    std::array<uint32_t, kMaxUniformSlots> m_dynamicOffsets{};
-    std::array<VkDescriptorSet, kMaxUniformSlots> m_uniformSets{};
-    uint32_t m_uniformCount = 1;
-    SetCache m_textureSets;
-    SetCache m_samplerSets;
-    uint32_t m_neededSlots = 0;
-    uint32_t m_textureCount = 0;
     TextureHandle m_defaultTexture;
     SamplerHandle m_defaultSampler;
     BufferHandle m_defaultBuffer;
     BufferHandle m_defaultUniform;
     HandleTable<Scene> m_scenes;
-    uint32_t m_boundScene = 0;
     HandleTable<Texture> m_textures;
     HandleTable<VkSampler> m_samplers;
     HandleTable<Buffer> m_buffers;
     HandleTable<Shader> m_shaders;
     HandleTable<Pipeline> m_pipelines;
+    std::vector<std::unique_ptr<Recorder>> m_workers;
+    size_t m_workersUsed = 0;
+    bool m_splitting = false;
+    WorkerPool m_pool;
 };
 
 } // namespace stratus::vulkan
