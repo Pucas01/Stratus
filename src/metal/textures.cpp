@@ -175,22 +175,49 @@ MTL::RenderPipelineState* MetalDevice::blitPipeline(MTL::PixelFormat format) {
     return m_blitPipelines.back().second.get();
 }
 
-bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record,
-                             bool wait) {
-    MTL::CommandBuffer* commands = m_queue->commandBuffer();
-    MTL::BlitCommandEncoder* encoder = commands->blitCommandEncoder();
-    if (!check(encoder, nullptr, "blitCommandEncoder")) return false;
-    record(encoder);
-    encoder->endEncoding();
+bool MetalDevice::flushUploads(bool wait) {
+    const std::lock_guard lock(m_mutex);
+    if (!m_pendingUploads) return true;
+    NS::SharedPtr<MTL::CommandBuffer> commands = std::move(m_pendingUploads);
+    if (m_pendingBlit) {
+        m_pendingBlit->endEncoding();
+        m_pendingBlit.reset();
+    }
+    m_pendingUploadBytes = 0;
+    m_pendingUploadCount = 0;
+
     if (!wait) {
-        watch(commands, "upload");
+        watch(commands.get(), "upload");
         commands->commit();
         return true;
     }
     commands->commit();
     commands->waitUntilCompleted();
-    return check(commands->status() == MTL::CommandBufferStatusCompleted ? commands : nullptr,
+    return check(commands->status() == MTL::CommandBufferStatusCompleted ? commands.get() : nullptr,
                  commands->error(), "upload");
+}
+
+bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait,
+                             size_t stagedBytes) {
+    constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
+    constexpr uint32_t kMaxPendingUploads = 512;
+    const std::lock_guard lock(m_mutex);
+    if (!m_pendingUploads) {
+        m_pendingUploads = keep(m_queue->commandBuffer());
+        if (!check(m_pendingUploads.get(), nullptr, "commandBuffer")) return false;
+        m_pendingBlit = keep(m_pendingUploads->blitCommandEncoder());
+        if (!check(m_pendingBlit.get(), nullptr, "blitCommandEncoder")) {
+            m_pendingUploads.reset();
+            return false;
+        }
+    }
+    record(m_pendingBlit.get());
+    m_pendingUploadBytes += stagedBytes;
+    ++m_pendingUploadCount;
+    if (!wait && m_pendingUploadBytes < kMaxPendingBytes &&
+        m_pendingUploadCount < kMaxPendingUploads)
+        return true;
+    return flushUploads(wait);
 }
 
 TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
@@ -230,7 +257,8 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     const bool memoryless = desc.memoryless && desc.renderTarget && !desc.storage &&
                             desc.data.empty() && m_device->supportsFamily(MTL::GPUFamilyApple1);
     info->setStorageMode(memoryless ? MTL::StorageModeMemoryless : MTL::StorageModePrivate);
-    MTL::TextureUsage usage = memoryless ? MTL::TextureUsageRenderTarget : MTL::TextureUsageShaderRead;
+    MTL::TextureUsage usage =
+        memoryless ? MTL::TextureUsageRenderTarget : MTL::TextureUsageShaderRead;
     if (desc.renderTarget) usage |= MTL::TextureUsageRenderTarget;
     if (desc.storage) usage |= MTL::TextureUsageShaderWrite;
     info->setUsage(usage);
@@ -257,9 +285,9 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
             if (level == 0 && shape.levels == 1) {
                 texture.mipViews.push_back(texture.handle);
             } else {
-                auto view = own(texture.handle->newTextureView(
-                    pixelFormat(shape.format), mtlType, NS::Range::Make(level, 1),
-                    NS::Range::Make(0, shape.layers)));
+                auto view = own(texture.handle->newTextureView(pixelFormat(shape.format), mtlType,
+                                                               NS::Range::Make(level, 1),
+                                                               NS::Range::Make(0, shape.layers)));
                 if (!check(view.get(), nullptr, "newTextureView")) return {};
                 texture.mipViews.push_back(std::move(view));
             }
@@ -278,7 +306,7 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
         else
             std::memcpy(staging->contents(), desc.data.data(), expected);
 
-        const bool ok = submitOnce([&](MTL::BlitCommandEncoder* encoder) {
+        const auto record = [&](MTL::BlitCommandEncoder* encoder) {
             NS::UInteger offset = 0;
             for (uint32_t level = 0; level < levels; ++level) {
                 for (uint32_t layer = 0; layer < shape.layers; ++layer) {
@@ -291,8 +319,8 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
             }
             if (desc.generateMipmaps && shape.levels > 1)
                 encoder->generateMipmaps(texture.handle.get());
-        });
-        if (!ok) return {};
+        };
+        if (!submitOnce(record, false, expected)) return {};
     }
 
     const std::lock_guard lock(m_mutex);
@@ -309,14 +337,12 @@ bool MetalDevice::updateTexture(TextureHandle texture, const TextureRegion& regi
         return false;
     }
     if (!validRegion(found->shape, region, data.size(), "metal")) return false;
-    endComputePass();
-
     const BufferBinding staging = stageUpload(data);
     if (!staging.handle) return false;
 
-    MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
+    MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
+    if (!encoder) return false;
     copyIn(encoder, staging.handle, staging.offset, found->handle.get(), found->shape, region);
-    encoder->endEncoding();
     return true;
 }
 
@@ -333,10 +359,9 @@ bool MetalDevice::generateMipmaps(TextureHandle texture) {
         logging::error("metal", "mipmaps cannot be generated for this texture");
         return false;
     }
-    endComputePass();
-    MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
+    MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
+    if (!encoder) return false;
     encoder->generateMipmaps(found->handle.get());
-    encoder->endEncoding();
     return true;
 }
 
@@ -399,20 +424,20 @@ bool MetalDevice::blit(const BlitDesc& desc) {
     Rect from;
     Rect to;
     if (!resolveBlit(desc, source->shape, outputShape, "metal", from, to)) return false;
-    endComputePass();
-
     const bool canCopy =
         source->depth ||
         (source->shape.samples == 1 && !desc.flipX && !desc.flipY && from.width == to.width &&
          from.height == to.height && source->handle->pixelFormat() == output->pixelFormat());
     if (canCopy) {
-        MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
+        MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
+        if (!encoder) return false;
         encoder->copyFromTexture(source->handle.get(), 0, 0, MTL::Origin::Make(from.x, from.y, 0),
                                  MTL::Size::Make(from.width, from.height, 1), output, 0, 0,
                                  MTL::Origin::Make(to.x, to.y, 0));
-        encoder->endEncoding();
         return true;
     }
+
+    endActiveEncoders();
 
     MTL::RenderPipelineState* state = blitPipeline(output->pixelFormat());
     if (!state) return false;
@@ -509,15 +534,13 @@ ReadbackHandle MetalDevice::readback(TextureHandle texture, std::span<const Rect
     std::vector<Rect> resolved;
     size_t size = 0;
     if (!resolveReadback(found->shape, areas, "metal", resolved, size)) return {};
-    endComputePass();
-
     Readback readback;
     readback.buffer = own(m_device->newBuffer(size, MTL::ResourceStorageModeShared));
     if (!check(readback.buffer.get(), nullptr, "newBuffer")) return {};
     readback.commands = m_commands;
-    MTL::BlitCommandEncoder* encoder = m_commands->blitCommandEncoder();
+    MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
+    if (!encoder) return {};
     recordReadback(encoder, *found, readback.buffer.get(), resolved);
-    encoder->endEncoding();
 
     return {m_readbacks.insert(std::move(readback))};
 }

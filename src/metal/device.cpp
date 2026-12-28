@@ -122,11 +122,11 @@ void MetalDevice::saveBinaryArchive() {
         static std::atomic<uint32_t> s_counter{0};
         std::error_code errorCode;
         std::filesystem::create_directories(m_archivePath.parent_path(), errorCode);
-        std::filesystem::path partial = m_archivePath.parent_path() /
-                                        (m_archivePath.stem().string() + "." +
-                                         std::to_string(std::hash<std::thread::id>{}(
-                                             std::this_thread::get_id())) +
-                                         "." + std::to_string(s_counter++) + ".metallib");
+        std::filesystem::path partial =
+            m_archivePath.parent_path() /
+            (m_archivePath.stem().string() + "." +
+             std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + "." +
+             std::to_string(s_counter++) + ".metallib");
         const std::string utf8 = partial.string();
         NS::Error* error = nullptr;
         if (m_binaryArchive->serializeToURL(NS::URL::fileURLWithPath(metalString(utf8.c_str())),
@@ -174,7 +174,8 @@ void MetalDevice::initTimers() {
             NS::Error* error = nullptr;
             m_counterBuffers[i] = own(m_device->newCounterSampleBuffer(desc.get(), &error));
             if (!m_counterBuffers[i]) {
-                for (auto& buffer : m_counterBuffers) buffer.reset();
+                for (auto& buffer : m_counterBuffers)
+                    buffer.reset();
                 return;
             }
         }
@@ -215,11 +216,12 @@ bool MetalDevice::createDefaultResources() {
 
 MetalDevice::~MetalDevice() {
     const AutoreleasePool pool;
-    endComputePass();
+    endActiveEncoders();
     if (m_encoder) {
         m_encoder->endEncoding();
         m_encoder.reset();
     }
+    flushUploads(false);
     if (m_queue) waitIdle();
     saveBinaryArchive();
 }
@@ -227,6 +229,7 @@ MetalDevice::~MetalDevice() {
 void MetalDevice::waitIdle() {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
+    flushUploads(false);
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     commands->commit();
     commands->waitUntilCompleted();

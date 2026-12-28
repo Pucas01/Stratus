@@ -35,8 +35,7 @@ void addBindings(spirv_cross::CompilerMSL& compiler, spv::ExecutionModel stage) 
     for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot)
         addBinding(compiler, stage, kBufferSet, slot, kStorageBufferBase + slot);
     for (uint32_t slot = 0; slot < kMaxStorageTextureSlots; ++slot)
-        addBinding(compiler, stage, kBufferSet, kMaxBufferSlots + slot,
-                   kStorageTextureBase + slot);
+        addBinding(compiler, stage, kBufferSet, kMaxBufferSlots + slot, kStorageTextureBase + slot);
     addBinding(compiler, stage, kBufferSet, kAccelerationStructureBinding,
                kAccelerationStructureIndex);
     for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot)
@@ -71,10 +70,10 @@ bool translate(const ShaderDesc& desc, bool ios, uint32_t textureSlots,
 
     try {
         spirv_cross::CompilerMSL compiler(std::move(words));
-        const spv::ExecutionModel stage = desc.stage == ShaderStage::Vertex ? spv::ExecutionModelVertex
-                                          : desc.stage == ShaderStage::Compute
-                                              ? spv::ExecutionModelGLCompute
-                                              : spv::ExecutionModelFragment;
+        const spv::ExecutionModel stage =
+            desc.stage == ShaderStage::Vertex    ? spv::ExecutionModelVertex
+            : desc.stage == ShaderStage::Compute ? spv::ExecutionModelGLCompute
+                                                 : spv::ExecutionModelFragment;
         compiler.set_entry_point(desc.entryPoint, stage);
 
         spirv_cross::CompilerMSL::Options options;
