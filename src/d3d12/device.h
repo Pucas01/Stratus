@@ -132,6 +132,16 @@ struct BlitSource {
 
 class D3D12Device;
 
+enum Dirty : uint32_t {
+    kDirtyTextures = 1u << 0,
+    kDirtySamplers = 1u << 1,
+    kDirtyStorage = 1u << 2,
+    kDirtyUniforms = 1u << 3,
+    kDirtyConstants = 1u << 4,
+    kDirtyAll = (1u << 5) - 1,
+};
+constexpr uint32_t kAllVertexSlots = (1u << kMaxVertexBuffers) - 1;
+
 class Recorder : public CommandList {
 public:
     Recorder(D3D12Device& owner, bool isFrameList) : m_owner(owner), m_isFrameList(isFrameList) {}
@@ -179,7 +189,10 @@ protected:
     Buffer& boundBuffer(uint32_t id, BufferUsage usage, BufferHandle fallback, uint32_t& offset);
     void copyTextures(const DescriptorTable& table);
     bool samplerTable(D3D12_GPU_DESCRIPTOR_HANDLE& samplers);
-    bool flushBindings();
+    void markAllDirty();
+    bool flushTables();
+    void flushVertexBuffers(const Pipeline& pipeline);
+    bool flushBindings(const Pipeline& pipeline);
     bool prepareDraw();
 
     D3D12Device& m_owner;
@@ -202,7 +215,12 @@ protected:
     uint32_t m_pipeline = 0;
     bool m_pipelineMatchesPass = false;
     bool m_emptyScissor = false;
-    bool m_dirty = true;
+    uint32_t m_dirty = kDirtyAll;
+    uint32_t m_dirtyVertexSlots = kAllVertexSlots;
+    std::array<ID3D12DescriptorHeap*, 2> m_heaps{};
+    D3D12_GPU_DESCRIPTOR_HANDLE m_textureTable{};
+    D3D12_GPU_DESCRIPTOR_HANDLE m_samplerTable{};
+    D3D12_INDEX_BUFFER_VIEW m_indexView{};
     std::array<uint32_t, kMaxTextureSlots> m_boundTextures{};
     std::array<uint32_t, kMaxSamplerSlots> m_boundSamplers{};
     std::array<uint32_t, kMaxBufferSlots> m_boundBuffers{};

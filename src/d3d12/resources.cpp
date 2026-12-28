@@ -374,7 +374,7 @@ void D3D12Device::destroy(BufferHandle buffer) {
     if (!found || found->transient) return;
     retire(found->resource.Get());
     m_buffers.erase(buffer.id);
-    m_dirty = true;
+    markAllDirty();
 }
 
 void D3D12Device::destroy(TextureHandle texture) {
@@ -385,7 +385,7 @@ void D3D12Device::destroy(TextureHandle texture) {
     retire(found->resolved.Get());
     releaseViews(*found);
     m_textures.erase(texture.id);
-    m_dirty = true;
+    markAllDirty();
 }
 
 void D3D12Device::destroy(SamplerHandle sampler) {
@@ -394,7 +394,7 @@ void D3D12Device::destroy(SamplerHandle sampler) {
     if (!found) return;
     m_samplerDescriptors.free(*found);
     m_samplers.erase(sampler.id);
-    m_dirty = true;
+    markAllDirty();
 }
 
 void D3D12Device::destroy(ShaderHandle shader) {

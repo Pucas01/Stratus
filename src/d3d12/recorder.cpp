@@ -138,7 +138,9 @@ void Recorder::beginRenderPass(const RenderPassDesc& desc) {
     m_pipeline = 0;
     m_pipelineMatchesPass = false;
     m_emptyScissor = false;
-    m_dirty = true;
+    m_heaps = {};
+    m_indexView = {};
+    markAllDirty();
 }
 
 void Recorder::endRenderPass() {
@@ -181,7 +183,6 @@ void Recorder::endRenderPass() {
 }
 
 void Recorder::setViewport(const Viewport& viewport) {
-    const auto lock = lockFrame();
     if (!m_inPass || viewport.width <= 0.0f || viewport.height <= 0.0f) return;
     const D3D12_VIEWPORT area{viewport.x,      viewport.y,        viewport.width,
                               viewport.height, viewport.minDepth, viewport.maxDepth};
@@ -189,7 +190,6 @@ void Recorder::setViewport(const Viewport& viewport) {
 }
 
 void Recorder::setScissor(const Rect& scissor) {
-    const auto lock = lockFrame();
     if (!m_inPass) return;
     const auto clamp = [](int64_t value, uint32_t limit) {
         return static_cast<LONG>(std::clamp<int64_t>(value, 0, limit));
@@ -202,12 +202,10 @@ void Recorder::setScissor(const Rect& scissor) {
 }
 
 void Recorder::setStencilReference(uint8_t reference) {
-    const auto lock = lockFrame();
     if (m_inPass) m_list->OMSetStencilRef(reference);
 }
 
 void Recorder::setPipeline(PipelineHandle pipeline) {
-    const auto lock = lockFrame();
     const Pipeline* found = m_owner.m_pipelines.find(pipeline.id);
     if (!found) return;
     if (found->compute && !m_isFrameList) {
@@ -220,6 +218,7 @@ void Recorder::setPipeline(PipelineHandle pipeline) {
     }
     if (!m_inPass) return;
     const Pipeline& state = *found;
+    if (m_pipeline != pipeline.id) m_dirtyVertexSlots = kAllVertexSlots;
     m_pipeline = pipeline.id;
     m_pipelineMatchesPass = state.layout == m_passLayout;
     if (!m_pipelineMatchesPass) {
@@ -228,33 +227,28 @@ void Recorder::setPipeline(PipelineHandle pipeline) {
     }
     m_list->SetPipelineState(state.state.Get());
     m_list->IASetPrimitiveTopology(state.topology);
-    m_dirty = true;
 }
 
 void Recorder::setConstants(std::span<const std::byte> data) {
-    const auto lock = lockFrame();
     if (data.empty() || data.size() > kMaxConstantBytes || data.size() % sizeof(uint32_t) != 0)
         return;
     std::memcpy(m_constants.data(), data.data(), data.size());
-    m_dirty = true;
+    m_dirty |= kDirtyConstants;
 }
 
 void Recorder::setTexture(uint32_t slot, TextureHandle texture) {
-    const auto lock = lockFrame();
     if (slot >= m_owner.m_limits.textureSlots || m_boundTextures[slot] == texture.id) return;
     m_boundTextures[slot] = texture.id;
-    m_dirty = true;
+    m_dirty |= kDirtyTextures;
 }
 
 void Recorder::setSampler(uint32_t slot, SamplerHandle sampler) {
-    const auto lock = lockFrame();
     if (slot >= kMaxSamplerSlots || m_boundSamplers[slot] == sampler.id) return;
     m_boundSamplers[slot] = sampler.id;
-    m_dirty = true;
+    m_dirty |= kDirtySamplers;
 }
 
 void Recorder::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const auto lock = lockFrame();
     if (slot >= kMaxBufferSlots) return;
     const Buffer* found = m_owner.m_buffers.find(buffer.id);
     if (offset % kStorageOffsetAlignment != 0 || (found && offset >= found->size)) {
@@ -264,11 +258,10 @@ void Recorder::setBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
     if (m_boundBuffers[slot] == buffer.id && m_boundOffsets[slot] == offset) return;
     m_boundBuffers[slot] = buffer.id;
     m_boundOffsets[slot] = offset;
-    m_dirty = true;
+    m_dirty |= kDirtyStorage;
 }
 
 void Recorder::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const auto lock = lockFrame();
     if (slot >= kMaxUniformSlots) return;
     const Buffer* found = m_owner.m_buffers.find(buffer.id);
     if (offset % kUniformOffsetAlignment != 0 || (found && offset >= found->size)) {
@@ -278,11 +271,10 @@ void Recorder::setUniformBuffer(uint32_t slot, BufferHandle buffer, uint32_t off
     if (m_boundUniforms[slot] == buffer.id && m_boundUniformOffsets[slot] == offset) return;
     m_boundUniforms[slot] = buffer.id;
     m_boundUniformOffsets[slot] = offset;
-    m_dirty = true;
+    m_dirty |= kDirtyUniforms;
 }
 
 void Recorder::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offset) {
-    const auto lock = lockFrame();
     if (slot >= kMaxVertexBuffers) {
         logging::error("d3d12", "vertex buffer slot is out of range");
         return;
@@ -293,13 +285,14 @@ void Recorder::setVertexBuffer(uint32_t slot, BufferHandle buffer, uint32_t offs
         m_vertexSlots &= ~(1u << slot);
         return;
     }
-    m_vertexBuffers[slot] = {buffer.id, offset};
+    const std::pair<uint32_t, uint32_t> binding{buffer.id, offset};
+    if ((m_vertexSlots & (1u << slot)) && m_vertexBuffers[slot] == binding) return;
+    m_vertexBuffers[slot] = binding;
     m_vertexSlots |= 1u << slot;
-    m_dirty = true;
+    m_dirtyVertexSlots |= 1u << slot;
 }
 
 void Recorder::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t offset) {
-    const auto lock = lockFrame();
     const Buffer* found = m_owner.m_buffers.find(buffer.id);
     if (!found || found->usage != BufferUsage::Index) {
         logging::error("d3d12", "that buffer is not an index buffer");
@@ -320,7 +313,12 @@ void Recorder::resetBindings() {
     m_boundOffsets.fill(0);
     m_boundUniforms.fill(0);
     m_boundUniformOffsets.fill(0);
-    m_dirty = true;
+    markAllDirty();
+}
+
+void Recorder::markAllDirty() {
+    m_dirty = kDirtyAll;
+    m_dirtyVertexSlots = kAllVertexSlots;
 }
 
 bool Recorder::isTarget(uint32_t texture) const {
@@ -349,14 +347,17 @@ Buffer& Recorder::boundBuffer(uint32_t id, BufferUsage usage, BufferHandle fallb
 }
 
 void Recorder::copyTextures(const DescriptorTable& table) {
-    Memory& frame = m_memory[m_owner.m_frameIndex];
-    for (uint32_t slot = 0; slot < m_owner.m_limits.textureSlots; ++slot) {
+    const UINT count = m_owner.m_limits.textureSlots;
+    const Texture* fallback = m_owner.m_textures.find(m_owner.m_defaultTexture.id);
+    std::array<D3D12_CPU_DESCRIPTOR_HANDLE, kMaxTextureSlots> sources{};
+    for (uint32_t slot = 0; slot < count; ++slot) {
         const Texture* found = m_owner.m_textures.find(m_boundTextures[slot]);
         if (!found || isTarget(m_boundTextures[slot]) || found->shape.samples != 1)
-            found = m_owner.m_textures.find(m_owner.m_defaultTexture.id);
-        m_owner.m_device->CopyDescriptorsSimple(1, frame.views.offset(table.cpu, slot), found->srv,
-                                        D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            found = fallback;
+        sources[slot] = found->srv;
     }
+    m_owner.m_device->CopyDescriptors(1, &table.cpu, &count, count, sources.data(), nullptr,
+                                      D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 }
 
 bool Recorder::samplerTable(D3D12_GPU_DESCRIPTOR_HANDLE& samplers) {
@@ -386,46 +387,69 @@ bool Recorder::samplerTable(D3D12_GPU_DESCRIPTOR_HANDLE& samplers) {
     return true;
 }
 
-bool Recorder::flushBindings() {
+bool Recorder::flushTables() {
     Memory& frame = m_memory[m_owner.m_frameIndex];
     DescriptorTable textures;
-    if (!frame.views.allocate(m_owner.m_limits.textureSlots, textures)) return false;
-    copyTextures(textures);
-    D3D12_GPU_DESCRIPTOR_HANDLE samplers{};
-    if (!samplerTable(samplers)) return false;
-
-    ID3D12DescriptorHeap* heaps[] = {frame.views.heap(), frame.samplers.heap()};
-    m_list->SetDescriptorHeaps(2, heaps);
-    m_list->SetGraphicsRootDescriptorTable(kTextureTableRoot, textures.gpu);
-    m_list->SetGraphicsRootDescriptorTable(kSamplerTableRoot, samplers);
-
-    for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
-        uint32_t offset = m_boundOffsets[slot];
-        Buffer& buffer =
-            boundBuffer(m_boundBuffers[slot], BufferUsage::Storage, m_owner.m_defaultBuffer, offset);
-        require(buffer, kSampled);
-        m_list->SetGraphicsRootShaderResourceView(kStorageRoot + slot, buffer.address + offset);
+    if (m_dirty & kDirtyTextures) {
+        if (!frame.views.allocate(m_owner.m_limits.textureSlots, textures)) return false;
+        copyTextures(textures);
+        m_textureTable = textures.gpu;
     }
-    for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
-        uint32_t offset = m_boundUniformOffsets[slot];
-        const Buffer& buffer =
-            boundBuffer(m_boundUniforms[slot], BufferUsage::Uniform, m_owner.m_defaultUniform, offset);
-        m_list->SetGraphicsRootConstantBufferView(kUniformRoot + slot, buffer.address + offset);
-    }
+    if ((m_dirty & kDirtySamplers) && !samplerTable(m_samplerTable)) return false;
 
-    const Pipeline& pipeline = *m_owner.m_pipelines.find(m_pipeline);
+    const std::array<ID3D12DescriptorHeap*, 2> heaps{frame.views.heap(), frame.samplers.heap()};
+    if (heaps != m_heaps) {
+        m_list->SetDescriptorHeaps(2, heaps.data());
+        m_heaps = heaps;
+        m_dirty |= kDirtyTextures | kDirtySamplers;
+    }
+    if (m_dirty & kDirtyTextures)
+        m_list->SetGraphicsRootDescriptorTable(kTextureTableRoot, m_textureTable);
+    if (m_dirty & kDirtySamplers)
+        m_list->SetGraphicsRootDescriptorTable(kSamplerTableRoot, m_samplerTable);
+    return true;
+}
+
+void Recorder::flushVertexBuffers(const Pipeline& pipeline) {
+    const uint32_t slots = m_dirtyVertexSlots & pipeline.vertexSlots;
     for (uint32_t slot = 0; slot < kMaxVertexBuffers; ++slot) {
+        if (!(slots & (1u << slot))) continue;
         const Buffer* found = m_owner.m_buffers.find(m_vertexBuffers[slot].first);
-        if (!(pipeline.vertexSlots & (1u << slot)) || !found) continue;
+        if (!found) continue;
         const uint32_t offset = m_vertexBuffers[slot].second;
         const size_t size = found->size > offset ? found->size - offset : 0;
         const D3D12_VERTEX_BUFFER_VIEW view{found->address + offset, static_cast<UINT>(size),
                                             pipeline.strides[slot]};
         m_list->IASetVertexBuffers(slot, 1, &view);
     }
-    m_list->SetGraphicsRoot32BitConstants(kConstantRoot, static_cast<UINT>(m_constants.size()),
-                                          m_constants.data(), 0);
-    m_dirty = false;
+    m_dirtyVertexSlots = 0;
+}
+
+bool Recorder::flushBindings(const Pipeline& pipeline) {
+    if ((m_dirty & (kDirtyTextures | kDirtySamplers)) && !flushTables()) return false;
+
+    if (m_dirty & kDirtyStorage) {
+        for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
+            uint32_t offset = m_boundOffsets[slot];
+            Buffer& buffer = boundBuffer(m_boundBuffers[slot], BufferUsage::Storage,
+                                         m_owner.m_defaultBuffer, offset);
+            require(buffer, kSampled);
+            m_list->SetGraphicsRootShaderResourceView(kStorageRoot + slot, buffer.address + offset);
+        }
+    }
+    if (m_dirty & kDirtyUniforms) {
+        for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
+            uint32_t offset = m_boundUniformOffsets[slot];
+            const Buffer& buffer = boundBuffer(m_boundUniforms[slot], BufferUsage::Uniform,
+                                               m_owner.m_defaultUniform, offset);
+            m_list->SetGraphicsRootConstantBufferView(kUniformRoot + slot, buffer.address + offset);
+        }
+    }
+    if (m_dirty & kDirtyConstants)
+        m_list->SetGraphicsRoot32BitConstants(kConstantRoot, static_cast<UINT>(m_constants.size()),
+                                              m_constants.data(), 0);
+    if (m_dirtyVertexSlots) flushVertexBuffers(pipeline);
+    m_dirty = 0;
     return true;
 }
 
@@ -437,12 +461,11 @@ bool Recorder::prepareDraw() {
         logging::error("d3d12", "draw is missing a vertex buffer");
         return false;
     }
-    return !m_dirty || flushBindings();
+    return (!m_dirty && !m_dirtyVertexSlots) || flushBindings(*pipeline);
 }
 
 void Recorder::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                        uint32_t firstInstance) {
-    const auto lock = lockFrame();
     if (vertexCount == 0 || instanceCount == 0 || !prepareDraw()) return;
     const std::array<uint32_t, 2> base{firstVertex, firstInstance};
     m_list->SetGraphicsRoot32BitConstants(kVertexInfoRoot, 2, base.data(), 0);
@@ -451,7 +474,6 @@ void Recorder::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t first
 
 void Recorder::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t firstIndex,
                               int32_t vertexOffset, uint32_t firstInstance) {
-    const auto lock = lockFrame();
     const Buffer* indices = m_owner.m_buffers.find(m_indexBuffer);
     if (!indices) {
         logging::error("d3d12", "indexed draw without an index buffer");
@@ -462,7 +484,11 @@ void Recorder::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t
     const D3D12_INDEX_BUFFER_VIEW view{
         indices->address + m_indexOffset, static_cast<UINT>(size),
         m_indexType == IndexType::Uint16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT};
-    m_list->IASetIndexBuffer(&view);
+    if (view.BufferLocation != m_indexView.BufferLocation ||
+        view.SizeInBytes != m_indexView.SizeInBytes || view.Format != m_indexView.Format) {
+        m_list->IASetIndexBuffer(&view);
+        m_indexView = view;
+    }
     const std::array<uint32_t, 2> base{static_cast<uint32_t>(vertexOffset), firstInstance};
     m_list->SetGraphicsRoot32BitConstants(kVertexInfoRoot, 2, base.data(), 0);
     m_list->DrawIndexedInstanced(indexCount, instanceCount, firstIndex, vertexOffset,
@@ -470,7 +496,6 @@ void Recorder::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint32_t
 }
 
 BufferSlice Recorder::writeTransient(std::span<const std::byte> data, BufferUsage usage) {
-    const auto lock = lockFrame();
     if (!m_owner.m_recording || data.empty()) {
         logging::error("d3d12", "transient data needs a frame and at least one byte");
         return {};

@@ -177,7 +177,7 @@ bool D3D12Device::clearTexture(TextureHandle texture, Color value) {
                                                   0, nullptr);
     }
     transition(m_list.Get(), resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kSampled);
-    m_dirty = true;
+    markAllDirty();
     return true;
 }
 
@@ -248,7 +248,7 @@ void D3D12Device::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
     m_list->Dispatch(groupsX, groupsY, groupsZ);
     for (ID3D12Resource* resource : written)
         transition(m_list.Get(), resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kSampled);
-    m_dirty = true;
+    markAllDirty();
 }
 
 } // namespace stratus::d3d12
