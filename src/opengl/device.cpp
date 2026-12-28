@@ -1,5 +1,9 @@
 #include "opengl/device.h"
+#if defined(__EMSCRIPTEN__)
+#include "platform/impl/web_context.h"
+#else
 #include "platform/platform_factory.h"
+#endif
 #include "stratus/log.h"
 
 #include <algorithm>
@@ -36,13 +40,17 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         logging::error("gl", "no window");
         return false;
     }
-    m_es = desc.backend == Backend::OpenGLES;
+    m_es = kWebGl || desc.backend == Backend::OpenGLES;
     m_width = m_nextWidth = desc.width;
     m_height = m_nextHeight = desc.height;
 
+    const platform::GlContextDesc context{m_es, desc.validation, desc.vsync, desc.transparent};
+#if defined(__EMSCRIPTEN__)
+    m_context = platform::createWebGlContext(desc.window, context);
+#else
     const auto platform = platform::createPlatform();
-    m_context = platform->createGlContext(desc.window, desc.width, desc.height,
-                                          {m_es, desc.validation, desc.vsync});
+    m_context = platform->createGlContext(desc.window, desc.width, desc.height, context);
+#endif
     if (!m_context || !loadFunctions(*m_context, m_gl)) return false;
     m_shared = m_context->createShared();
     if (m_shared && m_shared->makeCurrent()) {
@@ -54,7 +62,8 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         m_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
         m_shared->releaseCurrent();
     } else {
-        logging::warn("gl", "no shared context, other threads wait for the frame to end");
+        if (!kWebGl)
+            logging::warn("gl", "no shared context, other threads wait for the frame to end");
         m_shared.reset();
     }
     const Scope scope(*this);
@@ -64,7 +73,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     m_adapterName = std::string(renderer ? renderer : "unknown") + ", " + (m_es ? "" : "OpenGL ") +
                     (version ? version : "");
 
-    if (desc.validation) {
+    if (desc.validation && !kWebGl) {
         m_gl.Enable(GL_DEBUG_OUTPUT);
         m_gl.Enable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
         m_gl.DebugMessageCallback(logMessage, nullptr);
@@ -73,7 +82,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     querySamples();
     m_gpuTimings = desc.gpuTimings;
     createTimers();
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     if (!m_es && !m_gl.PolygonMode) {
         logging::error("gl", "glPolygonMode is missing");
         return false;
@@ -92,6 +101,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
                 m_maxAnisotropy};
     m_limits.textureSlots = resolveSlots(desc.textureSlots, kMaxTextureSlots,
                                          integer(GL_MAX_TEXTURE_IMAGE_UNITS), "texture", "gl");
+    m_limits.storageBuffers = !kWebGl;
     m_gl.Disable(GL_DITHER);
 #if defined(GL_PROGRAM_POINT_SIZE)
     if (!m_es) m_gl.Enable(GL_PROGRAM_POINT_SIZE);
@@ -126,8 +136,7 @@ OpenGLDevice::~OpenGLDevice() {
     m_buffers.forEach([this](const Buffer& buffer) { m_gl.DeleteBuffers(1, &buffer.name); });
     m_textures.forEach([this](const Texture& texture) {
         m_gl.DeleteFramebuffers(1, &texture.framebuffer);
-        m_gl.DeleteTextures(1, &texture.name);
-        m_gl.DeleteTextures(1, &texture.resolved);
+        deleteStorage(texture);
     });
     m_samplers.forEach([this](const GLuint sampler) { m_gl.DeleteSamplers(1, &sampler); });
     m_readbacks.forEach([this](const Readback& readback) { deleteReadback(readback); });
@@ -221,8 +230,13 @@ void OpenGLDevice::release() {
 void OpenGLDevice::querySamples() {
     GLint color = 1;
     GLint depth = 1;
-    m_gl.GetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &color);
-    m_gl.GetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &depth);
+    if constexpr (kWebGl) {
+        m_gl.GetIntegerv(GL_MAX_SAMPLES, &color);
+        depth = color;
+    } else {
+        m_gl.GetIntegerv(GL_MAX_COLOR_TEXTURE_SAMPLES, &color);
+        m_gl.GetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &depth);
+    }
     m_maxSamples = std::bit_floor(static_cast<uint32_t>(std::max(std::min(color, depth), 1)));
 }
 
@@ -232,13 +246,16 @@ void OpenGLDevice::queryExtensions() {
     bool anisotropy = false;
     bool viewportArray = !m_es;
     m_hasBptc = !m_es;
-    m_hasAstc = m_es;
+    m_hasAstc = m_es && !kWebGl;
     m_hasDepthClamp = !m_es;
     for (GLint i = 0; i < count; ++i) {
         const auto* name =
             reinterpret_cast<const char*>(m_gl.GetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
         const std::string_view extension = name ? name : "";
         if (extension == "GL_EXT_texture_compression_s3tc") m_hasS3tc = true;
+        if (kWebGl && extension == "GL_WEBGL_compressed_texture_s3tc") m_hasS3tc = true;
+        if (kWebGl && extension == "GL_WEBGL_compressed_texture_s3tc_srgb") m_hasS3tcSrgb = true;
+        if (kWebGl && extension == "GL_WEBGL_compressed_texture_astc") m_hasAstc = true;
         if (extension == "GL_EXT_texture_sRGB" ||
             extension == "GL_EXT_texture_compression_s3tc_srgb")
             m_hasS3tcSrgb = true;

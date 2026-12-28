@@ -1,4 +1,5 @@
 #include "opengl/translate.h"
+#include "opengl/functions.h"
 #include "stratus/log.h"
 
 #include <spirv_glsl.hpp>
@@ -10,6 +11,7 @@ namespace {
 
 constexpr uint32_t kDesktopVersion = 430;
 constexpr uint32_t kEsVersion = 320;
+constexpr uint32_t kWebGlVersion = 300;
 constexpr uint32_t kTextureSet = 0;
 constexpr uint32_t kSamplerSet = 1;
 constexpr uint32_t kBufferSet = 2;
@@ -72,6 +74,13 @@ bool combineSamplers(spirv_cross::CompilerGLSL& compiler, uint32_t textureSlots,
     return true;
 }
 
+void nameVaryings(spirv_cross::CompilerGLSL& compiler,
+                  const spirv_cross::SmallVector<spirv_cross::Resource>& varyings) {
+    for (const spirv_cross::Resource& varying : varyings)
+        compiler.set_name(varying.id, "stratusVarying" + std::to_string(compiler.get_decoration(
+                                                             varying.id, spv::DecorationLocation)));
+}
+
 } // namespace
 
 bool translate(const ShaderDesc& desc, bool es, uint32_t textureSlots, Translation& translation) {
@@ -85,7 +94,7 @@ bool translate(const ShaderDesc& desc, bool es, uint32_t textureSlots, Translati
                                  vertex ? spv::ExecutionModelVertex : spv::ExecutionModelFragment);
 
         spirv_cross::CompilerGLSL::Options options = compiler.get_common_options();
-        options.version = es ? kEsVersion : kDesktopVersion;
+        options.version = !es ? kDesktopVersion : kWebGl ? kWebGlVersion : kEsVersion;
         options.es = es;
         options.emit_push_constant_as_uniform_buffer = true;
         options.vertex.flip_vert_y = true;
@@ -95,6 +104,13 @@ bool translate(const ShaderDesc& desc, bool es, uint32_t textureSlots, Translati
         compiler.set_common_options(options);
 
         const auto resources = compiler.get_shader_resources();
+        if constexpr (kWebGl) {
+            if (!resources.storage_buffers.empty() || !resources.storage_images.empty()) {
+                logging::error("gl", "WebGL has no storage buffers or storage images");
+                return false;
+            }
+            nameVaryings(compiler, vertex ? resources.stage_outputs : resources.stage_inputs);
+        }
         if (!bindBuffers(compiler, resources, vertex ? "Vertex" : "Fragment") ||
             !combineSamplers(compiler, textureSlots, translation.samplers))
             return false;

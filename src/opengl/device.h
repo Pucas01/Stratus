@@ -189,6 +189,7 @@ private:
         bool attributesKnown = false;
         uint32_t enabledAttributes = 0;
         GLuint indexBuffer = 0;
+        int32_t baseVertex = 0;
         std::array<BoundUnit, kCachedTextureUnits> units{};
         std::array<BoundRange, kMaxBufferSlots> storage{};
         std::array<BoundRange, kMaxUniformSlots> uniforms{};
@@ -247,8 +248,12 @@ private:
     bool createDepthReadProgram();
     void applyState(const Pipeline& pipeline, const Pipeline* previous);
     void attachDepthStencil(TextureHandle texture, uint32_t width, uint32_t height);
-    const Pipeline* prepareDraw(uint32_t firstInstance);
-    bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance);
+    const Pipeline* prepareDraw(uint32_t firstInstance, int32_t baseVertex);
+    bool bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance, int32_t baseVertex);
+    void attach(GLenum framebuffer, GLenum attachment, GLenum target, GLuint name);
+    void deleteStorage(const Texture& texture);
+    void bindForUpload(BufferUsage usage, GLuint buffer);
+    GLenum uploadTarget(BufferUsage usage) const;
 
     std::recursive_mutex m_mutex;
     std::condition_variable_any m_frameEnded;
@@ -338,6 +343,7 @@ private:
     std::vector<Program> m_programs;
     GLuint linkProgram(const Shader& vertex, const Shader& fragment);
     void releaseProgram(GLuint name);
+    void bindBlocks(GLuint program);
     Applied m_applied;
 };
 

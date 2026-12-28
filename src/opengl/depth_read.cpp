@@ -43,6 +43,10 @@ void main() {
 } // namespace
 
 bool OpenGLDevice::createDepthReadProgram() {
+    if constexpr (kWebGl) {
+        logging::error("gl", "WebGL cannot read depth textures back");
+        return false;
+    }
     if (m_depthReadProgram) return true;
 
     const std::array<const GLchar*, 2> sources{m_es ? kEsHeader : kDesktopHeader, kSource};

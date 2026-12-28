@@ -353,7 +353,7 @@ struct DeviceDesc {
     /// Vulkan validation layers, OpenGL debug output or the D3D12 debug layer.
     bool validation = false;
     bool vsync = true;
-    /// Let the page show through premultiplied alpha. WebGPU only.
+    /// Let the page show through premultiplied alpha. WebGPU and WebGL only.
     bool transparent = false;
     /// Measure the GPU time of each frame and debug group, for Device::timings.
     bool gpuTimings = false;
@@ -670,6 +670,8 @@ struct DeviceLimits {
     uint32_t storageTextureSlots = 0;
     /// Compute shaders can trace rays. Vulkan and Metal only.
     bool rayQuery = false;
+    /// Shaders can read storage buffers. False on WebGL.
+    bool storageBuffers = true;
 };
 
 /// @brief GPU time of one frame or debug group.

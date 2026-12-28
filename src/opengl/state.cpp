@@ -39,34 +39,55 @@ void OpenGLDevice::applyState(const Pipeline& pipeline, const Pipeline* previous
             m_gl.Disable(capability);
     };
 
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     if (!m_es && (!previous || previous->fill != pipeline.fill))
         m_gl.PolygonMode(GL_FRONT_AND_BACK,
                          pipeline.fill == FillMode::Wireframe ? GL_LINE : GL_FILL);
 #endif
-    for (GLuint i = 0; i < pipeline.targets.size(); ++i) {
+    const size_t blendTargets = kWebGl ? 1 : pipeline.targets.size();
+    for (GLuint i = 0; i < blendTargets; ++i) {
         const BlendState& blend = pipeline.targets[i].blend;
         const uint8_t mask = pipeline.targets[i].writeMask;
-        const ColorTarget* old = previous && i < previous->targets.size() ? &previous->targets[i]
-                                                                          : nullptr;
+        const ColorTarget* old =
+            previous && i < previous->targets.size() ? &previous->targets[i] : nullptr;
         if (!old || old->blend.enabled != blend.enabled) {
-            if (blend.enabled)
+            if constexpr (kWebGl)
+                toggle(GL_BLEND, blend.enabled);
+            else if (blend.enabled)
                 m_gl.Enablei(GL_BLEND, i);
             else
                 m_gl.Disablei(GL_BLEND, i);
         }
         if (!old || old->blend.srcColor != blend.srcColor ||
             old->blend.dstColor != blend.dstColor || old->blend.srcAlpha != blend.srcAlpha ||
-            old->blend.dstAlpha != blend.dstAlpha)
-            m_gl.BlendFuncSeparatei(
-                i, lookup(kBlendFactors, blend.srcColor), lookup(kBlendFactors, blend.dstColor),
-                lookup(kBlendFactors, blend.srcAlpha), lookup(kBlendFactors, blend.dstAlpha));
-        if (!old || old->blend.colorOp != blend.colorOp || old->blend.alphaOp != blend.alphaOp)
-            m_gl.BlendEquationSeparatei(i, lookup(kBlendOps, blend.colorOp),
-                                        lookup(kBlendOps, blend.alphaOp));
-        if (!old || old->writeMask != mask)
-            m_gl.ColorMaski(i, writes(mask, kColorRed), writes(mask, kColorGreen),
-                            writes(mask, kColorBlue), writes(mask, kColorAlpha));
+            old->blend.dstAlpha != blend.dstAlpha) {
+            const GLenum srcColor = lookup(kBlendFactors, blend.srcColor);
+            const GLenum dstColor = lookup(kBlendFactors, blend.dstColor);
+            const GLenum srcAlpha = lookup(kBlendFactors, blend.srcAlpha);
+            const GLenum dstAlpha = lookup(kBlendFactors, blend.dstAlpha);
+            if constexpr (kWebGl)
+                m_gl.BlendFuncSeparate(srcColor, dstColor, srcAlpha, dstAlpha);
+            else
+                m_gl.BlendFuncSeparatei(i, srcColor, dstColor, srcAlpha, dstAlpha);
+        }
+        if (!old || old->blend.colorOp != blend.colorOp || old->blend.alphaOp != blend.alphaOp) {
+            const GLenum colorOp = lookup(kBlendOps, blend.colorOp);
+            const GLenum alphaOp = lookup(kBlendOps, blend.alphaOp);
+            if constexpr (kWebGl)
+                m_gl.BlendEquationSeparate(colorOp, alphaOp);
+            else
+                m_gl.BlendEquationSeparatei(i, colorOp, alphaOp);
+        }
+        if (!old || old->writeMask != mask) {
+            const GLboolean red = writes(mask, kColorRed);
+            const GLboolean green = writes(mask, kColorGreen);
+            const GLboolean blue = writes(mask, kColorBlue);
+            const GLboolean alpha = writes(mask, kColorAlpha);
+            if constexpr (kWebGl)
+                m_gl.ColorMask(red, green, blue, alpha);
+            else
+                m_gl.ColorMaski(i, red, green, blue, alpha);
+        }
     }
 
     if (m_hasDepthClamp && (!previous || previous->depthClip != pipeline.depthClip))
@@ -127,7 +148,7 @@ void OpenGLDevice::attachDepthStencil(TextureHandle texture, uint32_t width, uin
         const GLenum attachment = found->shape.format == TextureFormat::Depth32F
                                       ? GL_DEPTH_ATTACHMENT
                                       : GL_DEPTH_STENCIL_ATTACHMENT;
-        m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, attachment, found->target, name, 0);
+        attach(GL_FRAMEBUFFER, attachment, found->target, name);
     }
     m_passHasDepth = name != 0;
     m_depthTarget = name ? texture.id : 0;

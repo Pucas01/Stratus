@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
 #include <GLES3/gl32.h>
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
@@ -68,6 +68,7 @@
     X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, DisableVertexAttribArray)                                 \
     X(PFNGLDRAWARRAYSINSTANCEDPROC, DrawArraysInstanced)                                           \
     X(PFNGLDRAWBUFFERSPROC, DrawBuffers)                                                           \
+    X(PFNGLDRAWELEMENTSINSTANCEDPROC, DrawElementsInstanced)                                       \
     X(PFNGLDRAWELEMENTSINSTANCEDBASEVERTEXPROC, DrawElementsInstancedBaseVertex)                   \
     X(PFNGLENABLEPROC, Enable)                                                                     \
     X(PFNGLENABLEIPROC, Enablei)                                                                   \
@@ -93,6 +94,7 @@
     X(PFNGLGETSHADERIVPROC, GetShaderiv)                                                           \
     X(PFNGLGETSTRINGPROC, GetString)                                                               \
     X(PFNGLGETSTRINGIPROC, GetStringi)                                                             \
+    X(PFNGLGETUNIFORMBLOCKINDEXPROC, GetUniformBlockIndex)                                         \
     X(PFNGLGETUNIFORMLOCATIONPROC, GetUniformLocation)                                             \
     X(PFNGLLINKPROGRAMPROC, LinkProgram)                                                           \
     X(PFNGLMEMORYBARRIERPROC, MemoryBarrier)                                                       \
@@ -101,6 +103,7 @@
     X(PFNGLPIXELSTOREIPROC, PixelStorei)                                                           \
     X(PFNGLREADPIXELSPROC, ReadPixels)                                                             \
     X(PFNGLRENDERBUFFERSTORAGEPROC, RenderbufferStorage)                                           \
+    X(PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC, RenderbufferStorageMultisample)                     \
     X(PFNGLSCISSORPROC, Scissor)                                                                   \
     X(PFNGLSAMPLERPARAMETERFPROC, SamplerParameterf)                                               \
     X(PFNGLSAMPLERPARAMETERIPROC, SamplerParameteri)                                               \
@@ -115,6 +118,7 @@
     X(PFNGLTEXSUBIMAGE2DPROC, TexSubImage2D)                                                       \
     X(PFNGLTEXSUBIMAGE3DPROC, TexSubImage3D)                                                       \
     X(PFNGLUNIFORM1IPROC, Uniform1i)                                                               \
+    X(PFNGLUNIFORMBLOCKBINDINGPROC, UniformBlockBinding)                                           \
     X(PFNGLUSEPROGRAMPROC, UseProgram)                                                             \
     X(PFNGLUNMAPBUFFERPROC, UnmapBuffer)                                                           \
     X(PFNGLVERTEXATTRIBDIVISORPROC, VertexAttribDivisor)                                           \
@@ -123,6 +127,12 @@
     X(PFNGLVIEWPORTPROC, Viewport)
 
 namespace stratus::opengl {
+
+#if defined(__EMSCRIPTEN__)
+inline constexpr bool kWebGl = true;
+#else
+inline constexpr bool kWebGl = false;
+#endif
 
 using BufferStorageFn = void(STRATUS_GL_CALL*)(GLenum target, GLsizeiptr size, const void* data,
                                                GLbitfield flags);
@@ -146,7 +156,7 @@ struct Functions {
     BufferStorageFn BufferStorage = nullptr;
     ViewportIndexedfFn ViewportIndexedf = nullptr;
     PFNGLCOPYIMAGESUBDATAPROC CopyImageSubData = nullptr;
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     PFNGLPOLYGONMODEPROC PolygonMode = nullptr;
 #endif
 };

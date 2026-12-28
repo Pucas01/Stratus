@@ -31,6 +31,7 @@ Use it if you want to control how things get drawn without writing raw Vulkan (f
 - OpenGL
 - OpenGL ES
 - WebGPU
+- WebGL 2
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to build it and run the examples.
 

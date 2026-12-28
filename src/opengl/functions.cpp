@@ -6,7 +6,7 @@ namespace stratus::opengl {
 bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
 #define STRATUS_GL_LOAD(type, name)                                                                \
     functions.name = reinterpret_cast<type>(context.procAddress("gl" #name));                      \
-    if (!functions.name) {                                                                         \
+    if (!functions.name && !kWebGl) {                                                              \
         logging::error("gl", "gl" #name " is missing");                                            \
         return false;                                                                              \
     }
@@ -47,7 +47,7 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     if (!functions.CopyImageSubData)
         functions.CopyImageSubData = reinterpret_cast<PFNGLCOPYIMAGESUBDATAPROC>(
             context.procAddress("glCopyImageSubDataEXT"));
-#if !defined(__ANDROID__)
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     functions.PolygonMode =
         reinterpret_cast<PFNGLPOLYGONMODEPROC>(context.procAddress("glPolygonMode"));
 #endif

@@ -6,6 +6,10 @@
 #include <bit>
 #include <cstring>
 
+#if defined(__EMSCRIPTEN__)
+#include <webgl/webgl2.h>
+#endif
+
 namespace stratus::opengl {
 namespace {
 
@@ -120,7 +124,7 @@ GlFormat glFormat(TextureFormat format) {
     return {};
 }
 
-GLint componentSwizzle(Swizzle swizzle, GLint identity) {
+[[maybe_unused]] GLint componentSwizzle(Swizzle swizzle, GLint identity) {
     switch (swizzle) {
         case Swizzle::Identity: return identity;
         case Swizzle::Zero: return GL_ZERO;
@@ -164,25 +168,34 @@ bool OpenGLDevice::createDefaultResources() {
            m_nearestSampler && m_defaultBuffer && m_defaultUniform;
 }
 
+GLenum OpenGLDevice::uploadTarget(BufferUsage usage) const {
+    if constexpr (!kWebGl) return GL_SHADER_STORAGE_BUFFER;
+    return usage == BufferUsage::Index ? GL_ELEMENT_ARRAY_BUFFER : GL_COPY_WRITE_BUFFER;
+}
+
+void OpenGLDevice::bindForUpload(BufferUsage usage, GLuint buffer) {
+    m_gl.BindBuffer(uploadTarget(usage), buffer);
+    if (kWebGl && usage == BufferUsage::Index) m_applied.indexBuffer = buffer;
+}
+
 BufferHandle OpenGLDevice::allocateBuffer(size_t size, BufferUsage usage, const void* data,
                                           bool transient) {
     GLuint buffer = 0;
     m_gl.GenBuffers(1, &buffer);
-    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+    bindForUpload(usage, buffer);
     std::byte* mapped = nullptr;
     if (transient && m_hasBufferStorage) {
         m_gl.BufferStorage(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
                            kCachedWrite | kClientStorage);
         mapped = static_cast<std::byte*>(m_gl.MapBufferRange(
-            GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(size),
-            kCachedWrite));
+            GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(size), kCachedWrite));
         if (!mapped) {
             logging::error("gl", "could not map a transient buffer");
             m_gl.DeleteBuffers(1, &buffer);
             return {};
         }
     } else {
-        m_gl.BufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(size), data,
+        m_gl.BufferData(uploadTarget(usage), static_cast<GLsizeiptr>(size), data,
                         transient ? GL_STREAM_DRAW : GL_STATIC_DRAW);
     }
 
@@ -207,8 +220,8 @@ bool OpenGLDevice::updateBuffer(BufferHandle buffer, uint32_t offset,
         logging::error("gl", "buffer update is out of range");
         return false;
     }
-    m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, found->name);
-    m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(offset),
+    bindForUpload(found->usage, found->name);
+    m_gl.BufferSubData(uploadTarget(found->usage), static_cast<GLintptr>(offset),
                        static_cast<GLsizeiptr>(data.size()), data.data());
     return true;
 }
@@ -228,8 +241,8 @@ BufferSlice OpenGLDevice::writeTransient(std::span<const std::byte> data, Buffer
     if (target.mapped) {
         std::memcpy(target.mapped + slice.offset, data.data(), data.size());
     } else {
-        m_gl.BindBuffer(GL_SHADER_STORAGE_BUFFER, target.name);
-        m_gl.BufferSubData(GL_SHADER_STORAGE_BUFFER, static_cast<GLintptr>(slice.offset),
+        bindForUpload(target.usage, target.name);
+        m_gl.BufferSubData(uploadTarget(target.usage), static_cast<GLintptr>(slice.offset),
                            static_cast<GLsizeiptr>(data.size()), data.data());
     }
     return slice;
@@ -256,6 +269,13 @@ TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
         return {};
     }
     const bool array = desc.type == TextureType::Texture2DArray;
+    const bool swizzled =
+        desc.swizzle.r != Swizzle::Identity || desc.swizzle.g != Swizzle::Identity ||
+        desc.swizzle.b != Swizzle::Identity || desc.swizzle.a != Swizzle::Identity;
+    if (kWebGl && swizzled) {
+        logging::error("gl", "WebGL cannot swizzle texture channels");
+        return {};
+    }
     const GlFormat format = glFormat(shape.format);
     const auto levels = static_cast<GLsizei>(shape.levels);
     const auto width = static_cast<GLsizei>(desc.width);
@@ -273,14 +293,16 @@ TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
     else
         m_gl.TexStorage2D(texture.target, levels, format.internal, width, height);
 
-    m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_R,
-                       componentSwizzle(desc.swizzle.r, GL_RED));
-    m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_G,
-                       componentSwizzle(desc.swizzle.g, GL_GREEN));
-    m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_B,
-                       componentSwizzle(desc.swizzle.b, GL_BLUE));
-    m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_A,
-                       componentSwizzle(desc.swizzle.a, GL_ALPHA));
+    if constexpr (!kWebGl) {
+        m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_R,
+                           componentSwizzle(desc.swizzle.r, GL_RED));
+        m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_G,
+                           componentSwizzle(desc.swizzle.g, GL_GREEN));
+        m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_B,
+                           componentSwizzle(desc.swizzle.b, GL_BLUE));
+        m_gl.TexParameteri(texture.target, GL_TEXTURE_SWIZZLE_A,
+                           componentSwizzle(desc.swizzle.a, GL_ALPHA));
+    }
 
     if (desc.generateMipmaps && m_es && !isFilterable(shape.format)) {
         logging::error("gl", "mipmaps cannot be generated for this format");
@@ -314,8 +336,7 @@ TextureHandle OpenGLDevice::makeTexture(const TextureDesc& desc) {
 bool OpenGLDevice::attachFramebuffer(Texture& texture) {
     m_gl.GenFramebuffers(1, &texture.framebuffer);
     m_gl.BindFramebuffer(GL_FRAMEBUFFER, texture.framebuffer);
-    m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture.target, texture.name,
-                              0);
+    attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, texture.target, texture.name);
     if (m_gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         logging::error("gl", "render target is incomplete");
         m_gl.DeleteFramebuffers(1, &texture.framebuffer);
@@ -334,22 +355,30 @@ bool OpenGLDevice::attachFramebuffer(Texture& texture) {
 TextureHandle OpenGLDevice::createMultisampled(const TextureShape& shape) {
     const GLenum internal = glFormat(shape.format).internal;
     const auto samples = static_cast<GLsizei>(shape.samples);
+    const GLenum target = kWebGl ? GL_RENDERBUFFER : GL_TEXTURE_2D_MULTISAMPLE;
     GLint most = 0;
-    m_gl.GetInternalformativ(GL_TEXTURE_2D_MULTISAMPLE, internal, GL_SAMPLES, 1, &most);
+    m_gl.GetInternalformativ(target, internal, GL_SAMPLES, 1, &most);
     if (most < samples) {
         logging::error("gl", "this adapter cannot multisample that format");
         return {};
     }
 
-    Texture texture{
-        0, GL_TEXTURE_2D_MULTISAMPLE, 0, shape.width, shape.height, isDepth(shape.format), shape};
-    m_gl.GenTextures(1, &texture.name);
-    m_gl.BindTexture(texture.target, texture.name);
-    m_gl.TexStorage2DMultisample(texture.target, samples, internal,
-                                 static_cast<GLsizei>(shape.width),
-                                 static_cast<GLsizei>(shape.height), GL_TRUE);
+    Texture texture{0, target, 0, shape.width, shape.height, isDepth(shape.format), shape};
+    if constexpr (kWebGl) {
+        m_gl.GenRenderbuffers(1, &texture.name);
+        m_gl.BindRenderbuffer(GL_RENDERBUFFER, texture.name);
+        m_gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, internal,
+                                            static_cast<GLsizei>(shape.width),
+                                            static_cast<GLsizei>(shape.height));
+    } else {
+        m_gl.GenTextures(1, &texture.name);
+        m_gl.BindTexture(texture.target, texture.name);
+        m_gl.TexStorage2DMultisample(texture.target, samples, internal,
+                                     static_cast<GLsizei>(shape.width),
+                                     static_cast<GLsizei>(shape.height), GL_TRUE);
+    }
     if (!texture.depth && !m_usingShared && !attachFramebuffer(texture)) {
-        m_gl.DeleteTextures(1, &texture.name);
+        deleteStorage(texture);
         return {};
     }
 
@@ -467,8 +496,15 @@ ReadbackStatus OpenGLDevice::collectReadback(ReadbackHandle readback, std::span<
     bool ok = state != GL_WAIT_FAILED;
     if (ok) {
         m_gl.BindBuffer(GL_COPY_READ_BUFFER, pending.buffer);
+#if defined(__EMSCRIPTEN__)
+        std::vector<std::byte> copied(pending.sourceSize);
+        glGetBufferSubData(GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(copied.size()),
+                           copied.data());
+        const void* mapped = copied.data();
+#else
         const void* mapped = m_gl.MapBufferRange(
             GL_COPY_READ_BUFFER, 0, static_cast<GLsizeiptr>(pending.sourceSize), GL_MAP_READ_BIT);
+#endif
         ok = mapped != nullptr;
         if (ok) {
             const std::span source(static_cast<const std::byte*>(mapped), pending.sourceSize);
@@ -476,7 +512,7 @@ ReadbackStatus OpenGLDevice::collectReadback(ReadbackHandle readback, std::span<
                 std::memcpy(pixels.data(), source.data(), pixels.size());
             else
                 convertTexels(pending.format, source, pixels);
-            m_gl.UnmapBuffer(GL_COPY_READ_BUFFER);
+            if (!kWebGl) m_gl.UnmapBuffer(GL_COPY_READ_BUFFER);
         }
         m_gl.BindBuffer(GL_COPY_READ_BUFFER, 0);
     }
@@ -639,6 +675,18 @@ GLuint OpenGLDevice::linkProgram(const Shader& vertex, const Shader& fragment) {
     return 0;
 }
 
+void OpenGLDevice::bindBlocks(GLuint program) {
+    const auto bind = [this, program](const std::string& name, uint32_t binding) {
+        const GLuint block = m_gl.GetUniformBlockIndex(program, name.c_str());
+        if (block != GL_INVALID_INDEX) m_gl.UniformBlockBinding(program, block, binding);
+    };
+    for (const std::string stage : {"Vertex", "Fragment"}) {
+        bind("Stratus" + stage + "Constants", kConstantBinding);
+        for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot)
+            bind("Stratus" + stage + "Uniform" + std::to_string(slot), kUniformBindingBase + slot);
+    }
+}
+
 void OpenGLDevice::releaseProgram(GLuint name) {
     const auto found = std::ranges::find(m_programs, name, &Program::name);
     if (found == m_programs.end() || --found->uses > 0) return;
@@ -665,6 +713,18 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     if (desc.fill == FillMode::Wireframe && m_es) {
         logging::error("gl", "OpenGL ES cannot draw wireframes");
         return {};
+    }
+    if constexpr (kWebGl) {
+        for (const ColorTarget& target : desc.extraTargets) {
+            const BlendState& a = target.blend;
+            const BlendState& b = desc.blend;
+            if (target.writeMask != desc.colorWriteMask || a.enabled != b.enabled ||
+                a.srcColor != b.srcColor || a.dstColor != b.dstColor || a.colorOp != b.colorOp ||
+                a.srcAlpha != b.srcAlpha || a.dstAlpha != b.dstAlpha || a.alphaOp != b.alphaOp) {
+                logging::error("gl", "WebGL blends every color target the same way");
+                return {};
+            }
+        }
     }
     PassLayout layout;
     if (!resolvePipelineLayout(desc, "gl", layout)) return {};
@@ -705,6 +765,7 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     } else {
         pipeline.program = linkProgram(*vertex, *fragment);
         if (!pipeline.program) return {};
+        if constexpr (kWebGl) bindBlocks(pipeline.program);
         m_programs.push_back({shaders, pipeline.program, 1});
     }
 
@@ -727,6 +788,14 @@ void OpenGLDevice::destroy(BufferHandle buffer) {
     m_buffers.erase(buffer.id);
 }
 
+void OpenGLDevice::deleteStorage(const Texture& texture) {
+    if (texture.target == GL_RENDERBUFFER)
+        m_gl.DeleteRenderbuffers(1, &texture.name);
+    else
+        m_gl.DeleteTextures(1, &texture.name);
+    m_gl.DeleteTextures(1, &texture.resolved);
+}
+
 void OpenGLDevice::destroy(TextureHandle texture) {
     const Scope scope(*this);
     m_applied = {};
@@ -736,8 +805,7 @@ void OpenGLDevice::destroy(TextureHandle texture) {
         m_deadFramebuffers.push_back(found->framebuffer);
     else
         m_gl.DeleteFramebuffers(1, &found->framebuffer);
-    m_gl.DeleteTextures(1, &found->name);
-    m_gl.DeleteTextures(1, &found->resolved);
+    deleteStorage(*found);
     m_textures.erase(texture.id);
 }
 

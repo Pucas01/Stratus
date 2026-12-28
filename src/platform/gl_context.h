@@ -8,6 +8,7 @@ struct GlContextDesc {
     bool es = false;
     bool debug = false;
     bool vsync = true;
+    bool transparent = false;
 };
 
 class IGlContext {

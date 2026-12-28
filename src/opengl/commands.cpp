@@ -23,6 +23,13 @@ GLenum drawMode(PrimitiveTopology topology) {
 
 } // namespace
 
+void OpenGLDevice::attach(GLenum framebuffer, GLenum attachment, GLenum target, GLuint name) {
+    if (target == GL_RENDERBUFFER)
+        m_gl.FramebufferRenderbuffer(framebuffer, attachment, target, name);
+    else
+        m_gl.FramebufferTexture2D(framebuffer, attachment, target, name, 0);
+}
+
 void OpenGLDevice::resize(uint32_t width, uint32_t height) {
     const std::lock_guard lock(m_mutex);
     if (m_headless) return;
@@ -155,8 +162,7 @@ void OpenGLDevice::beginRenderPass(const RenderPassDesc& desc) {
             if (used) buffers[i] = GL_COLOR_ATTACHMENT0 + i;
             if (i == 0) continue;
             const GLuint name = used ? m_textures.find(m_extraTargets[i - 1])->name : 0;
-            m_gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, found->target, name,
-                                      0);
+            attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, found->target, name);
         }
         m_gl.DrawBuffers(static_cast<GLsizei>(layout.colorCount), buffers.data());
     }
@@ -209,8 +215,7 @@ void OpenGLDevice::copySamples(const Texture& source, GLuint target) {
     const auto width = static_cast<GLint>(source.width);
     const auto height = static_cast<GLint>(source.height);
     m_gl.BindFramebuffer(GL_READ_FRAMEBUFFER, m_copyFramebuffers[0]);
-    m_gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, source.target, source.name,
-                              0);
+    attach(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, source.target, source.name);
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, m_copyFramebuffers[1]);
     m_gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
 
@@ -273,11 +278,10 @@ bool OpenGLDevice::blit(const BlitDesc& desc) {
     if (m_gl.CopyImageSubData && !window && !input.depth && !desc.flipX && !desc.flipY &&
         from.width == to.width && from.height == to.height &&
         input.shape.format == outputShape.format && outputShape.samples == 1) {
-        m_gl.CopyImageSubData(pixels, GL_TEXTURE_2D, 0, static_cast<GLint>(from.x),
-                              static_cast<GLint>(from.y), 0, target->name, GL_TEXTURE_2D, 0,
-                              static_cast<GLint>(to.x), static_cast<GLint>(to.y), 0,
-                              static_cast<GLsizei>(from.width), static_cast<GLsizei>(from.height),
-                              1);
+        m_gl.CopyImageSubData(
+            pixels, GL_TEXTURE_2D, 0, static_cast<GLint>(from.x), static_cast<GLint>(from.y), 0,
+            target->name, GL_TEXTURE_2D, 0, static_cast<GLint>(to.x), static_cast<GLint>(to.y), 0,
+            static_cast<GLsizei>(from.width), static_cast<GLsizei>(from.height), 1);
         return true;
     }
 
@@ -448,7 +452,7 @@ void OpenGLDevice::bindBuffers() {
                              static_cast<GLintptr>(m_constantOffset), kMaxConstantBytes);
         m_applied.constants = true;
     }
-    for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
+    for (uint32_t slot = 0; !kWebGl && slot < kMaxBufferSlots; ++slot) {
         const Buffer* buffer = m_buffers.find(m_boundBuffers[slot]);
         size_t offset = m_boundOffsets[slot];
         if (!buffer || buffer->usage != BufferUsage::Storage) {
@@ -508,7 +512,8 @@ void OpenGLDevice::setIndexBuffer(BufferHandle buffer, IndexType type, uint32_t 
     m_indexType = type;
 }
 
-bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance) {
+bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstInstance,
+                                     int32_t baseVertex) {
     uint32_t enabled = 0;
     for (const VertexAttribute& attribute : pipeline.attributes) {
         const VertexBinding& binding = m_vertexBindings[attribute.buffer];
@@ -519,7 +524,17 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
         }
         const VertexBufferLayout& layout = pipeline.vertexBuffers[attribute.buffer];
         size_t offset = static_cast<size_t>(binding.offset) + attribute.offset;
-        if (layout.perInstance) offset += static_cast<size_t>(firstInstance) * layout.stride;
+        if (layout.perInstance) {
+            offset += static_cast<size_t>(firstInstance) * layout.stride;
+        } else if (baseVertex != 0) {
+            const int64_t moved =
+                static_cast<int64_t>(offset) + int64_t{baseVertex} * int64_t{layout.stride};
+            if (moved < 0) {
+                logging::error("gl", "vertex offset points before the vertex buffer");
+                return false;
+            }
+            offset = static_cast<size_t>(moved);
+        }
 
         const uint32_t location = attribute.location;
         enabled |= 1u << location;
@@ -558,7 +573,8 @@ bool OpenGLDevice::bindVertexBuffers(const Pipeline& pipeline, uint32_t firstIns
     return true;
 }
 
-const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) {
+const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance,
+                                                        int32_t baseVertex) {
     const Pipeline* found = m_pipelines.find(m_pipeline);
     if (!m_inPass || !found) return nullptr;
     const Pipeline& pipeline = *found;
@@ -582,8 +598,10 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
         bindBuffers();
         m_applied.buffersCurrent = true;
     }
-    if (!m_applied.verticesCurrent || m_applied.firstInstance != firstInstance) {
-        if (!bindVertexBuffers(pipeline, firstInstance)) return nullptr;
+    if (!m_applied.verticesCurrent || m_applied.firstInstance != firstInstance ||
+        m_applied.baseVertex != baseVertex) {
+        if (!bindVertexBuffers(pipeline, firstInstance, baseVertex)) return nullptr;
+        m_applied.baseVertex = baseVertex;
         m_applied.verticesCurrent = true;
         m_applied.firstInstance = firstInstance;
     }
@@ -597,7 +615,7 @@ const OpenGLDevice::Pipeline* OpenGLDevice::prepareDraw(uint32_t firstInstance) 
 void OpenGLDevice::draw(uint32_t vertexCount, uint32_t instanceCount, uint32_t firstVertex,
                         uint32_t firstInstance) {
     const Scope scope(*this);
-    const Pipeline* pipeline = prepareDraw(firstInstance);
+    const Pipeline* pipeline = prepareDraw(firstInstance, 0);
     if (!pipeline) return;
     m_gl.DrawArraysInstanced(drawMode(pipeline->topology), static_cast<GLint>(firstVertex),
                              static_cast<GLsizei>(vertexCount),
@@ -612,7 +630,7 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
         logging::error("gl", "indexed draw without an index buffer");
         return;
     }
-    const Pipeline* pipeline = prepareDraw(firstInstance);
+    const Pipeline* pipeline = prepareDraw(firstInstance, kWebGl ? vertexOffset : 0);
     if (!pipeline) return;
 
     const bool small = m_indexType == IndexType::Uint16;
@@ -621,6 +639,13 @@ void OpenGLDevice::drawIndexed(uint32_t indexCount, uint32_t instanceCount, uint
     if (m_applied.indexBuffer != indices->name) {
         m_gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices->name);
         m_applied.indexBuffer = indices->name;
+    }
+    if constexpr (kWebGl) {
+        m_gl.DrawElementsInstanced(drawMode(pipeline->topology), static_cast<GLsizei>(indexCount),
+                                   small ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+                                   reinterpret_cast<const void*>(offset),
+                                   static_cast<GLsizei>(instanceCount));
+        return;
     }
     m_gl.DrawElementsInstancedBaseVertex(
         drawMode(pipeline->topology), static_cast<GLsizei>(indexCount),
@@ -642,7 +667,7 @@ bool OpenGLDevice::endFrame() {
     const uint32_t finished = m_frameIndex;
     m_frameIndex = (m_frameIndex + 1) % kFramesInFlight;
     if (m_headless) {
-        m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!kWebGl) m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         m_gl.Flush();
         m_frameEnded.notify_all();
         return true;
@@ -653,7 +678,7 @@ bool OpenGLDevice::endFrame() {
     m_gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     m_gl.Disable(GL_SCISSOR_TEST);
     m_gl.BlitFramebuffer(0, 0, width, height, 0, height, width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!kWebGl) m_frameFences[finished] = m_gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     m_context->swapBuffers();
     if (m_pendingVsync) {
         m_context->setVsync(*m_pendingVsync);
