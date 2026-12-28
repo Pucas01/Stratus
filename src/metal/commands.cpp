@@ -49,10 +49,12 @@ bool MetalDevice::isLost() const {
 }
 
 MTL::ComputeCommandEncoder* MetalDevice::ensureComputeEncoder(MTL::ComputePipelineState* pipeline) {
+    endBlitPass();
     if (!m_computeEncoder) {
         m_computeEncoder = keep(m_commands->computeCommandEncoder());
         if (!check(m_computeEncoder.get(), nullptr, "computeCommandEncoder")) return nullptr;
         m_computePipelineHandle = nullptr;
+        m_encodedComputeBuffers.fill(nullptr);
         m_dirtyCompute.markAll();
         m_dirtyStorageTextures = ~0u;
         m_dirtyScene = true;
@@ -69,6 +71,21 @@ void MetalDevice::endComputePass() {
     m_computeEncoder->endEncoding();
     m_computeEncoder.reset();
     m_computePipelineHandle = nullptr;
+}
+
+MTL::BlitCommandEncoder* MetalDevice::ensureBlitEncoder() {
+    endComputePass();
+    if (!m_blitEncoder) {
+        m_blitEncoder = keep(m_commands->blitCommandEncoder());
+        if (!check(m_blitEncoder.get(), nullptr, "blitCommandEncoder")) return nullptr;
+    }
+    return m_blitEncoder.get();
+}
+
+void MetalDevice::endBlitPass() {
+    if (!m_blitEncoder) return;
+    m_blitEncoder->endEncoding();
+    m_blitEncoder.reset();
 }
 
 CommandList* MetalDevice::beginFrame() {
@@ -89,6 +106,7 @@ CommandList* MetalDevice::beginFrame() {
     resolveFrameTimers(frameIndex, previous.get());
 
     const std::lock_guard lock(m_mutex);
+    if (!flushUploads(false)) return nullptr;
     m_commands = keep(m_queue->commandBuffer());
     if (!check(m_commands.get(), nullptr, "commandBuffer")) return nullptr;
     m_drawable.reset();
@@ -119,7 +137,7 @@ bool MetalDevice::endFrame() {
     const std::lock_guard lock(m_mutex);
     if (!m_recording) return false;
     const AutoreleasePool pool;
-    endComputePass();
+    endActiveEncoders();
     endRenderPass();
     for (; m_groups.outside > 0; --m_groups.outside)
         emitPopGroup();
@@ -141,7 +159,7 @@ void MetalDevice::beginRenderPass(const RenderPassDesc& desc) {
     const std::lock_guard lock(m_mutex);
     if (!m_recording || m_encoder) return;
     const AutoreleasePool pool;
-    endComputePass();
+    endActiveEncoders();
 
     PassLayout layout;
     std::array<MTL::Texture*, kMaxColorTargets> views{};
@@ -353,7 +371,8 @@ void MetalDevice::setPipeline(PipelineHandle pipeline) {
         return;
     }
     m_encoder->setRenderPipelineState(state->state.get());
-    m_encoder->setDepthStencilState(state->depthStencil.get());
+    if (!previous || previous->depthStencil.get() != state->depthStencil.get())
+        m_encoder->setDepthStencilState(state->depthStencil.get());
     if (!previous || previous->cull != state->cull) m_encoder->setCullMode(state->cull);
     if (!previous || previous->fill != state->fill) m_encoder->setTriangleFillMode(state->fill);
     if (!previous || previous->depthClip != state->depthClip)
@@ -647,7 +666,10 @@ void MetalDevice::dispatch(uint32_t groupsX, uint32_t groupsY, uint32_t groupsZ)
                 encoder->setSamplerState(sampler, slot);
             },
             [&](MTL::Buffer* buffer, NS::UInteger offset, uint32_t index) {
-                encoder->setBuffer(buffer, offset, index);
+                if (std::exchange(m_encodedComputeBuffers[index], buffer) == buffer)
+                    encoder->setBufferOffset(offset, index);
+                else
+                    encoder->setBuffer(buffer, offset, index);
             },
             [&](const void* bytes, size_t size, uint32_t index) {
                 encoder->setBytes(bytes, size, index);

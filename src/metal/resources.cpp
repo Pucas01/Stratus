@@ -105,40 +105,72 @@ BufferHandle MetalDevice::allocateBuffer(size_t size, BufferUsage usage, bool tr
     return {m_buffers.insert(std::move(buffer))};
 }
 
-MetalDevice::BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data) {
+MetalDevice::BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data,
+                                                    size_t zeroBytes) {
+    const size_t size = data.empty() ? zeroBytes : data.size();
     const BufferSlice slice =
-        m_staging[m_frameIndex].reserve(BufferUsage::Storage, data.size(), [&](size_t capacity) {
+        m_staging[m_frameIndex].reserve(BufferUsage::Storage, size, [&](size_t capacity) {
             return allocateBuffer(capacity, BufferUsage::Storage, true,
                                   MTL::ResourceStorageModeShared);
         });
     if (!slice) return {};
     MTL::Buffer* staging = m_buffers.find(slice.buffer.id)->handle.get();
-    std::memcpy(static_cast<std::byte*>(staging->contents()) + slice.offset, data.data(),
-                data.size());
+    std::byte* dst = static_cast<std::byte*>(staging->contents()) + slice.offset;
+    if (data.empty())
+        std::memset(dst, 0, size);
+    else
+        std::memcpy(dst, data.data(), size);
     return {slice.buffer.id, slice.offset, staging};
 }
 
 bool MetalDevice::uploadBuffer(MTL::Buffer* dest, uint32_t offset,
                                std::span<const std::byte> data) {
+    const bool aligned = offset % 4 == 0 && data.size() % 4 == 0;
+    const auto recordCopyBytes = [&](MTL::ComputeCommandEncoder* encoder, MTL::Buffer* src,
+                                     NS::UInteger srcOffset) {
+        const std::array<uint32_t, 2> range{offset, static_cast<uint32_t>(data.size())};
+        encoder->setBuffer(src, srcOffset, 0);
+        encoder->setBuffer(dest, 0, 1);
+        encoder->setBytes(range.data(), sizeof(range), 2);
+        encoder->dispatchThreadgroups(MTL::Size::Make((data.size() + 63) / 64, 1, 1),
+                                      MTL::Size::Make(64, 1, 1));
+    };
+
+    if (m_recording && !m_encoder) {
+        const BufferBinding staging = stageUpload(data);
+        if (!staging.handle) return false;
+        if (aligned) {
+            MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
+            if (!encoder) return false;
+            encoder->copyFromBuffer(staging.handle, staging.offset, dest, offset, data.size());
+            return true;
+        }
+        MTL::ComputeCommandEncoder* encoder = ensureComputeEncoder(m_copyBytes.get());
+        if (!encoder) return false;
+        recordCopyBytes(encoder, staging.handle, staging.offset);
+        m_encodedComputeBuffers[0] = nullptr;
+        m_encodedComputeBuffers[1] = nullptr;
+        m_dirtyCompute.markAll();
+        return true;
+    }
+
     const auto staging =
         own(m_device->newBuffer(data.data(), data.size(), MTL::ResourceStorageModeShared));
     if (!check(staging.get(), nullptr, "newBuffer")) return false;
-    if (offset % 4 == 0 && data.size() % 4 == 0) {
-        return submitOnce([&](MTL::BlitCommandEncoder* encoder) {
-            encoder->copyFromBuffer(staging.get(), 0, dest, offset, data.size());
-        });
+    if (aligned) {
+        return submitOnce(
+            [&](MTL::BlitCommandEncoder* encoder) {
+                encoder->copyFromBuffer(staging.get(), 0, dest, offset, data.size());
+            },
+            false, data.size());
     }
 
+    if (!flushUploads(false)) return false;
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     MTL::ComputeCommandEncoder* encoder = commands->computeCommandEncoder();
     if (!check(encoder, nullptr, "computeCommandEncoder")) return false;
-    const std::array<uint32_t, 2> range{offset, static_cast<uint32_t>(data.size())};
     encoder->setComputePipelineState(m_copyBytes.get());
-    encoder->setBuffer(staging.get(), 0, 0);
-    encoder->setBuffer(dest, 0, 1);
-    encoder->setBytes(range.data(), sizeof(range), 2);
-    encoder->dispatchThreadgroups(MTL::Size::Make((data.size() + 63) / 64, 1, 1),
-                                  MTL::Size::Make(64, 1, 1));
+    recordCopyBytes(encoder, staging.get(), 0);
     encoder->endEncoding();
     watch(commands, "upload");
     commands->commit();
@@ -313,9 +345,11 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
     }
     info->setVertexDescriptor(vertices);
 
+    bool hasColorWrite = false;
     for (uint32_t i = 0; i < pipeline.layout.colorCount; ++i) {
         const BlendState& blend = i == 0 ? desc.blend : desc.extraTargets[i - 1].blend;
         const uint8_t mask = i == 0 ? desc.colorWriteMask : desc.extraTargets[i - 1].writeMask;
+        if (mask != 0) hasColorWrite = true;
         MTL::RenderPipelineColorAttachmentDescriptor* color = info->colorAttachments()->object(i);
         color->setPixelFormat(pipeline.layout.window ? kWindowFormat
                                                      : pixelFormat(pipeline.layout.colors[i]));
@@ -338,7 +372,7 @@ PipelineHandle MetalDevice::createPipeline(const PipelineDesc& desc) {
     NS::Error* error = nullptr;
     pipeline.state = own(m_device->newRenderPipelineState(info.get(), &error));
     if (!check(pipeline.state.get(), error, "newRenderPipelineState")) return {};
-    recordArchive(info.get());
+    if (hasColorWrite) recordArchive(info.get());
 
     const auto depth = own(MTL::DepthStencilDescriptor::alloc()->init());
     depth->setDepthCompareFunction(desc.depth.test ? lookup(kCompareOps, desc.depth.compare)
@@ -416,35 +450,68 @@ void MetalDevice::destroy(BufferHandle buffer) {
     const Buffer* found = m_buffers.find(buffer.id);
     if (!found || found->transient) return;
     if (m_indexBuffer.id == buffer.id) m_indexBuffer = {};
+    uint32_t dirtyVertex = 0;
+    uint32_t dirtyStorage = 0;
+    uint32_t dirtyUniform = 0;
     for (uint32_t slot = 0; slot < kMaxVertexBuffers; ++slot) {
         if (m_vertexBuffers[slot].id == buffer.id) {
             m_vertexBuffers[slot] = {};
             m_vertexSlots &= ~(1u << slot);
+            dirtyVertex |= 1u << slot;
         }
     }
-    for (BufferBinding& binding : m_boundBuffers)
-        if (binding.id == buffer.id) binding = {};
-    for (BufferBinding& binding : m_boundUniforms)
-        if (binding.id == buffer.id) binding = {};
+    for (uint32_t slot = 0; slot < kMaxBufferSlots; ++slot) {
+        if (m_boundBuffers[slot].id == buffer.id) {
+            m_boundBuffers[slot] = {};
+            dirtyStorage |= 1u << slot;
+        }
+    }
+    for (uint32_t slot = 0; slot < kMaxUniformSlots; ++slot) {
+        if (m_boundUniforms[slot].id == buffer.id) {
+            m_boundUniforms[slot] = {};
+            dirtyUniform |= 1u << slot;
+        }
+    }
     m_buffers.erase(buffer.id);
-    markDirty(&DirtyMask::storageBuffers, ~0u);
-    markDirty(&DirtyMask::uniformBuffers, ~0u);
-    m_dirtyVertexBuffers = ~0u;
+    if (dirtyStorage) markDirty(&DirtyMask::storageBuffers, dirtyStorage);
+    if (dirtyUniform) markDirty(&DirtyMask::uniformBuffers, dirtyUniform);
+    m_dirtyVertexBuffers |= dirtyVertex;
 }
 
 void MetalDevice::destroy(TextureHandle texture) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
+    uint32_t dirtyTex = 0;
+    for (uint32_t slot = 0; slot < kMaxTextureSlots; ++slot) {
+        if (m_boundTextures[slot] == texture.id) {
+            m_boundTextures[slot] = 0;
+            dirtyTex |= 1u << slot;
+        }
+    }
+    uint32_t dirtyStorage = 0;
+    for (uint32_t slot = 0; slot < kMaxStorageTextureSlots; ++slot) {
+        if (m_boundStorageTextures[slot].texture == texture.id) {
+            m_boundStorageTextures[slot] = {0, 0};
+            dirtyStorage |= 1u << slot;
+        }
+    }
     m_textures.erase(texture.id);
-    markDirty(&DirtyMask::textures, ~0u);
-    m_dirtyStorageTextures = ~0u;
+    if (dirtyTex) markDirty(&DirtyMask::textures, dirtyTex);
+    m_dirtyStorageTextures |= dirtyStorage;
 }
 
 void MetalDevice::destroy(SamplerHandle sampler) {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
+    uint32_t dirty = 0;
+    for (uint32_t slot = 0; slot < kMaxSamplerSlots; ++slot) {
+        if (m_boundSamplers[slot] == sampler.id) {
+            m_boundSamplers[slot] = 0;
+            dirty |= 1u << slot;
+        }
+    }
     m_samplers.erase(sampler.id);
-    markDirty(&DirtyMask::samplers, ~0u);
+    if (dirty) markDirty(&DirtyMask::samplers, dirty);
 }
 
 void MetalDevice::destroy(ShaderHandle shader) {

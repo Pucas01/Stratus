@@ -36,7 +36,7 @@ void MetalDevice::sampleTimestamp(uint32_t queryIndex) {
             return;
         }
         if (m_supportsStageTimers && m_commands) {
-            endComputePass();
+            endActiveEncoders();
             MTL::BlitPassDescriptor* pass = MTL::BlitPassDescriptor::blitPassDescriptor();
             MTL::BlitPassSampleBufferAttachmentDescriptor* attachment =
                 pass->sampleBufferAttachments()->object(0);
@@ -110,7 +110,7 @@ void MetalDevice::emitPushGroup(const char* name) {
     if (m_encoder) {
         m_encoder->pushDebugGroup(metalString(name));
     } else {
-        endComputePass();
+        endActiveEncoders();
         m_commands->pushDebugGroup(metalString(name));
     }
     if (m_gpuTimings) {
@@ -129,7 +129,7 @@ void MetalDevice::emitPopGroup() {
     if (m_encoder) {
         m_encoder->popDebugGroup();
     } else {
-        endComputePass();
+        endActiveEncoders();
         m_commands->popDebugGroup();
     }
 }

@@ -211,7 +211,7 @@ bool MetalDevice::buildAccelerationStructure(AccelerationStructureHandle structu
         const auto topDescriptor =
             instanceDescriptor(total > 0 ? 1 : 0, frame.instances.get(), scene.bottom.get());
 
-        endComputePass();
+        endActiveEncoders();
         MTL::AccelerationStructureCommandEncoder* encoder =
             m_commands->accelerationStructureCommandEncoder();
         if (!check(encoder, nullptr, "accelerationStructureCommandEncoder")) return false;

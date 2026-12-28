@@ -268,11 +268,13 @@ private:
     MTL::RenderPipelineState* blitPipeline(MTL::PixelFormat format);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
                                 MTL::ResourceOptions options);
-    BufferBinding stageUpload(std::span<const std::byte> data);
+    BufferBinding stageUpload(std::span<const std::byte> data, size_t zeroBytes = 0);
     bool uploadBuffer(MTL::Buffer* dest, uint32_t offset, std::span<const std::byte> data);
     template <typename Descriptor> void recordArchive(Descriptor* descriptor);
     void watch(MTL::CommandBuffer* commands, const char* what);
-    bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait = false);
+    bool submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait = false,
+                    size_t stagedBytes = 0);
+    bool flushUploads(bool wait = false);
     bool clearSamples(MTL::Texture* texture);
     MTL::Texture* resolveSamples(Texture& texture);
     void attachResolve(MTL::RenderPassColorAttachmentDescriptor* color, TextureHandle target,
@@ -281,7 +283,13 @@ private:
                         MTL::Buffer* buffer, std::span<const Rect> areas);
     MTL::Texture* acquireWindowTexture();
     MTL::ComputeCommandEncoder* ensureComputeEncoder(MTL::ComputePipelineState* pipeline);
+    MTL::BlitCommandEncoder* ensureBlitEncoder();
     void endComputePass();
+    void endBlitPass();
+    void endActiveEncoders() {
+        endComputePass();
+        endBlitPass();
+    }
     void clearPipeline() {
         m_pipeline = 0;
         m_activePipeline = nullptr;
@@ -314,6 +322,11 @@ private:
     NS::SharedPtr<MTL::CommandBuffer> m_commands;
     NS::SharedPtr<MTL::RenderCommandEncoder> m_encoder;
     NS::SharedPtr<MTL::ComputeCommandEncoder> m_computeEncoder;
+    NS::SharedPtr<MTL::BlitCommandEncoder> m_blitEncoder;
+    NS::SharedPtr<MTL::CommandBuffer> m_pendingUploads;
+    NS::SharedPtr<MTL::BlitCommandEncoder> m_pendingBlit;
+    size_t m_pendingUploadBytes = 0;
+    uint32_t m_pendingUploadCount = 0;
     MTL::ComputePipelineState* m_computePipelineHandle = nullptr;
     NS::SharedPtr<MTL::Library> m_blitLibrary;
     NS::SharedPtr<MTL::SamplerState> m_blitSamplerNearest;
@@ -376,6 +389,7 @@ private:
     bool m_pipelineMatchesPass = false;
     std::array<MTL::Buffer*, kConstantBufferIndex> m_encodedVertexBuffers{};
     std::array<MTL::Buffer*, kConstantBufferIndex> m_encodedFragmentBuffers{};
+    std::array<MTL::Buffer*, kConstantBufferIndex> m_encodedComputeBuffers{};
     std::array<BufferBinding, kMaxVertexBuffers> m_vertexBuffers{};
     uint32_t m_vertexSlots = 0;
     BufferBinding m_indexBuffer{};

@@ -215,11 +215,12 @@ bool MetalDevice::createDefaultResources() {
 
 MetalDevice::~MetalDevice() {
     const AutoreleasePool pool;
-    endComputePass();
+    endActiveEncoders();
     if (m_encoder) {
         m_encoder->endEncoding();
         m_encoder.reset();
     }
+    flushUploads(false);
     if (m_queue) waitIdle();
     saveBinaryArchive();
 }
@@ -227,6 +228,7 @@ MetalDevice::~MetalDevice() {
 void MetalDevice::waitIdle() {
     const std::lock_guard lock(m_mutex);
     const AutoreleasePool pool;
+    flushUploads(false);
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     commands->commit();
     commands->waitUntilCompleted();
