@@ -111,6 +111,7 @@ add_library(stratus STATIC
     src/log.cpp
     src/shader/compiler.cpp
     src/texture_format.cpp
+    src/file_cache.cpp
     src/worker_pool.cpp)
 add_library(stratus::stratus ALIAS stratus)
 
@@ -174,6 +175,7 @@ if(STRATUS_OPENGL)
         src/opengl/debug.cpp
         src/opengl/device.cpp
         src/opengl/functions.cpp
+        src/opengl/program_cache.cpp
         src/opengl/resources.cpp
         src/opengl/state.cpp
         src/opengl/translate.cpp)

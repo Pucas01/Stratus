@@ -80,6 +80,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
     }
     queryExtensions();
     querySamples();
+    m_programCache.init(m_gl, desc.cacheDirectory, m_es);
     m_gpuTimings = desc.gpuTimings;
     createTimers();
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)

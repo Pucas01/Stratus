@@ -16,6 +16,9 @@ bool loadFunctions(const platform::IGlContext& context, Functions& functions) {
     functions.name = reinterpret_cast<type>(context.procAddress("gl" #name));                      \
     if (!functions.name)                                                                           \
         functions.name = reinterpret_cast<type>(context.procAddress("gl" #name "KHR"));
+    STRATUS_GL_LOAD_DEBUG(PFNGLGETPROGRAMBINARYPROC, GetProgramBinary)
+    STRATUS_GL_LOAD_DEBUG(PFNGLPROGRAMBINARYPROC, ProgramBinary)
+    STRATUS_GL_LOAD_DEBUG(PFNGLPROGRAMPARAMETERIPROC, ProgramParameteri)
     STRATUS_GL_LOAD_DEBUG(PFNGLOBJECTLABELPROC, ObjectLabel)
     STRATUS_GL_LOAD_DEBUG(PFNGLPUSHDEBUGGROUPPROC, PushDebugGroup)
     STRATUS_GL_LOAD_DEBUG(PFNGLPOPDEBUGGROUPPROC, PopDebugGroup)

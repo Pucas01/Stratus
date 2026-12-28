@@ -156,6 +156,9 @@ struct Functions {
     BufferStorageFn BufferStorage = nullptr;
     ViewportIndexedfFn ViewportIndexedf = nullptr;
     PFNGLCOPYIMAGESUBDATAPROC CopyImageSubData = nullptr;
+    PFNGLGETPROGRAMBINARYPROC GetProgramBinary = nullptr;
+    PFNGLPROGRAMBINARYPROC ProgramBinary = nullptr;
+    PFNGLPROGRAMPARAMETERIPROC ProgramParameteri = nullptr;
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
     PFNGLPOLYGONMODEPROC PolygonMode = nullptr;
 #endif

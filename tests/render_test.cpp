@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <span>
 #include <string>
@@ -918,6 +920,33 @@ bool runBackend(stratus::Backend backend, const char* name, bool validation,
            runScenes(*device, name, images);
 }
 
+bool runProgramCache(stratus::Backend backend, const char* name, const std::vector<Image>& expected) {
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / (std::string("stratus_test_cache_") + name);
+    std::filesystem::remove_all(directory);
+    const std::string path = directory.string();
+    bool passed = true;
+    for (const char* pass : {"cold", "warm", "damaged"}) {
+        if (std::string(pass) == "damaged" && std::filesystem::exists(directory)) {
+            for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+                std::ofstream file(entry.path(), std::ios::binary | std::ios::in);
+                file.seekp(-1, std::ios::end);
+                file.put('!');
+            }
+        }
+        const auto device =
+            stratus::createDevice({.backend = backend, .cacheDirectory = path.c_str()});
+        std::vector<Image> images;
+        passed &= expect(device && runScenes(*device, name, images) &&
+                             images.size() == expected.size(),
+                         name, pass);
+        for (size_t i = 0; passed && i < images.size(); ++i)
+            passed &= expect(mismatches(expected[i], images[i]) <= kAllowedMismatches, name, pass);
+    }
+    std::filesystem::remove_all(directory);
+    return passed;
+}
+
 struct Case {
     stratus::Backend backend;
     const char* name;
@@ -979,6 +1008,10 @@ int main(int argc, char** argv) {
                 ok = false;
             }
         }
+        if (selected && (test.backend == stratus::Backend::OpenGL ||
+                         test.backend == stratus::Backend::OpenGLES) &&
+            !images.empty())
+            ok &= runProgramCache(test.backend, test.name, images);
         stratus::logging::info("test", "%s: %s", test.name, ok ? "passed" : "failed");
         passed &= ok;
     }

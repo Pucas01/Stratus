@@ -639,35 +639,54 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
     Translation translation;
     if (!translate(desc, m_es, m_limits.textureSlots, translation)) return {};
 
-    Shader shader{m_gl.CreateShader(desc.stage == ShaderStage::Vertex ? GL_VERTEX_SHADER
-                                                                      : GL_FRAGMENT_SHADER),
-                  desc.stage, std::move(translation.samplers)};
-    const GLchar* source = translation.source.c_str();
-    m_gl.ShaderSource(shader.name, 1, &source, nullptr);
-    m_gl.CompileShader(shader.name);
-
-    GLint compiled = 0;
-    m_gl.GetShaderiv(shader.name, GL_COMPILE_STATUS, &compiled);
-    if (!compiled) {
-        std::array<GLchar, kLogBytes> log{};
-        m_gl.GetShaderInfoLog(shader.name, static_cast<GLsizei>(log.size()), nullptr, log.data());
-        logging::error("gl", "shader compile: %s\n%s", log.data(), translation.source.c_str());
-        m_gl.DeleteShader(shader.name);
-        return {};
-    }
-
+    Shader shader{0, desc.stage, std::move(translation.samplers), std::move(translation.source)};
+    if (!m_programCache.enabled() && !compileShader(shader)) return {};
     return {m_shaders.insert(std::move(shader))};
 }
 
-GLuint OpenGLDevice::linkProgram(const Shader& vertex, const Shader& fragment) {
+bool OpenGLDevice::compileShader(Shader& shader) {
+    if (shader.name) return true;
+    const GLuint name = m_gl.CreateShader(shader.stage == ShaderStage::Vertex ? GL_VERTEX_SHADER
+                                                                              : GL_FRAGMENT_SHADER);
+    const GLchar* source = shader.source.c_str();
+    m_gl.ShaderSource(name, 1, &source, nullptr);
+    m_gl.CompileShader(name);
+
+    GLint compiled = 0;
+    m_gl.GetShaderiv(name, GL_COMPILE_STATUS, &compiled);
+    if (!compiled) {
+        std::array<GLchar, kLogBytes> log{};
+        m_gl.GetShaderInfoLog(name, static_cast<GLsizei>(log.size()), nullptr, log.data());
+        logging::error("gl", "shader compile: %s\n%s", log.data(), shader.source.c_str());
+        m_gl.DeleteShader(name);
+        return false;
+    }
+    shader.name = name;
+    if (!m_programCache.enabled()) shader.source = {};
+    return true;
+}
+
+GLuint OpenGLDevice::linkProgram(Shader& vertex, Shader& fragment) {
+    if (m_programCache.enabled()) {
+        if (const GLuint cached = m_programCache.load(vertex.source, fragment.source))
+            return cached;
+    }
+    if (!compileShader(vertex) || !compileShader(fragment)) return 0;
+
     const GLuint program = m_gl.CreateProgram();
+    if (m_programCache.enabled())
+        m_gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     m_gl.AttachShader(program, vertex.name);
     m_gl.AttachShader(program, fragment.name);
     m_gl.LinkProgram(program);
 
     GLint linked = 0;
     m_gl.GetProgramiv(program, GL_LINK_STATUS, &linked);
-    if (linked) return program;
+    if (linked) {
+        if (m_programCache.enabled())
+            m_programCache.store(program, vertex.source, fragment.source);
+        return program;
+    }
     std::array<GLchar, kLogBytes> log{};
     m_gl.GetProgramInfoLog(program, static_cast<GLsizei>(log.size()), nullptr, log.data());
     logging::error("gl", "pipeline link: %s", log.data());
@@ -697,8 +716,8 @@ void OpenGLDevice::releaseProgram(GLuint name) {
 PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     const Scope scope(*this);
     m_applied = {};
-    const Shader* vertex = m_shaders.find(desc.vertex.id);
-    const Shader* fragment = m_shaders.find(desc.fragment.id);
+    Shader* vertex = m_shaders.find(desc.vertex.id);
+    Shader* fragment = m_shaders.find(desc.fragment.id);
     if (!vertex || !fragment || vertex->stage != ShaderStage::Vertex ||
         fragment->stage != ShaderStage::Fragment) {
         logging::error("gl", "pipeline needs a vertex and a fragment shader");

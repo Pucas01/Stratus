@@ -4,6 +4,7 @@
 #include "gpu_timer.h"
 #include "handle_table.h"
 #include "opengl/functions.h"
+#include "opengl/program_cache.h"
 #include "opengl/translate.h"
 #include "platform/gl_context.h"
 #include "stratus/stratus.h"
@@ -125,6 +126,7 @@ private:
         GLuint name = 0;
         ShaderStage stage = ShaderStage::Vertex;
         std::vector<SamplerBinding> samplers;
+        std::string source;
     };
 
     struct Readback {
@@ -343,7 +345,9 @@ private:
     HandleTable<Shader> m_shaders;
     HandleTable<Pipeline> m_pipelines;
     std::vector<Program> m_programs;
-    GLuint linkProgram(const Shader& vertex, const Shader& fragment);
+    ProgramCache m_programCache;
+    bool compileShader(Shader& shader);
+    GLuint linkProgram(Shader& vertex, Shader& fragment);
     void releaseProgram(GLuint name);
     void bindBlocks(GLuint program);
     Applied m_applied;

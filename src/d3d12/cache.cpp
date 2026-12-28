@@ -1,13 +1,11 @@
 #include "d3d12/cache.h"
+#include "file_cache.h"
 #include "stratus/log.h"
 
 #include <d3dcompiler.h>
 
-#include <atomic>
-#include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <thread>
 
 using Microsoft::WRL::ComPtr;
 
@@ -19,28 +17,12 @@ constexpr UINT kCompileFlags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
 constexpr uint32_t kDxbcMagic = 0x43425844;
 constexpr size_t kDxbcSizeOffset = 24;
 constexpr size_t kDxbcHeaderBytes = 32;
-constexpr uint64_t kHashPrime = 0x100000001B3;
-constexpr uint64_t kFirstSeed = 0xCBF29CE484222325;
-constexpr uint64_t kSecondSeed = 0x84222325CBF29CE4;
-
-uint64_t hashBytes(uint64_t hash, std::string_view bytes) {
-    for (const char byte : bytes)
-        hash = (hash ^ static_cast<uint8_t>(byte)) * kHashPrime;
-    return hash * kHashPrime;
-}
 
 std::string cacheName(const std::string& source, const char* profile) {
     const std::string settings = std::to_string(kCacheFormat) + " " +
                                  std::to_string(D3D_COMPILER_VERSION) + " " +
                                  std::to_string(kCompileFlags) + " " + profile;
-    uint64_t hashes[2] = {kFirstSeed, kSecondSeed};
-    for (uint64_t& hash : hashes)
-        hash = hashBytes(hashBytes(hash, settings), source);
-    char name[40] = {};
-    std::snprintf(name, sizeof(name), "%016llx%016llx.dxbc",
-                  static_cast<unsigned long long>(hashes[0]),
-                  static_cast<unsigned long long>(hashes[1]));
-    return name;
+    return cacheFileName({settings, source}, "dxbc");
 }
 
 ComPtr<ID3DBlob> read(const std::filesystem::path& path) {
@@ -62,21 +44,9 @@ ComPtr<ID3DBlob> read(const std::filesystem::path& path) {
 }
 
 void write(const std::filesystem::path& path, ID3DBlob* code) {
-    static std::atomic<uint32_t> s_counter{0};
-    std::filesystem::path partial = path;
-    partial += "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) +
-               "." + std::to_string(s_counter++) + ".partial";
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
-    std::ofstream file(partial, std::ios::binary);
-    file.write(static_cast<const char*>(code->GetBufferPointer()),
-               static_cast<std::streamsize>(code->GetBufferSize()));
-    file.close();
-    if (file) std::filesystem::rename(partial, path, error);
-    if (!file || error) {
+    if (!writeCacheFile(path, {static_cast<const std::byte*>(code->GetBufferPointer()),
+                               code->GetBufferSize()}))
         logging::warn("d3d12", "could not write the shader cache");
-        std::filesystem::remove(partial, error);
-    }
 }
 
 } // namespace

@@ -358,7 +358,7 @@ struct DeviceDesc {
     bool transparent = false;
     /// Measure the GPU time of each frame and debug group, for Device::timings.
     bool gpuTimings = false;
-    /// Folder for compiled shaders and pipelines, used by D3D12 and Metal.
+    /// Folder for compiled shaders and pipelines, used by D3D12, Metal and OpenGL.
     const char* cacheDirectory = nullptr;
     /// Texture binding slots, from 1 to kMaxTextureSlots. Lower it if the app needs fewer.
     uint32_t textureSlots = kMaxTextureSlots;
