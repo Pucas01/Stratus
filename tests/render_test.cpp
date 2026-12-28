@@ -662,6 +662,25 @@ bool runUpdateScene(stratus::Device& device, const char* backend, const Scene& s
                      backend, "second buffer update is wrong");
     images.push_back(image);
 
+    passed &= expect(
+        render(
+            device, scene.first,
+            [&](stratus::CommandList& commands) {
+                bool updated = update(kSecondRect, rectVertices(0.2f, 0.8f, kSolidRed));
+                commands.beginRenderPass({.target = scene.first, .clearColor = {0, 0, 1, 1}});
+                updated &= update(kSecondRect, rectVertices(0.2f, 0.8f, kSolidGreen));
+                passed &= expect(updated, backend, "buffer could not be updated in a render pass");
+                commands.setPipeline(scene.flat);
+                commands.setVertexBuffer(0, buffer);
+                commands.draw(12);
+                commands.endRenderPass();
+            },
+            image),
+        backend, "buffer updated twice during a frame did not render");
+    passed &= expect(pixelAt(image, kSize * 3 / 4, kSize / 2) == kGreen, backend,
+                     "an earlier buffer update replaced a later one");
+    images.push_back(image);
+
     const std::array<std::byte, 4> bytes{};
     passed &= expect(!device.updateBuffer(buffer, sizeof(empty), bytes) &&
                          !device.updateBuffer(buffer, 0, {}) && !device.updateBuffer({}, 0, bytes),

@@ -197,8 +197,8 @@ bool MetalDevice::flushUploads(bool wait) {
                  commands->error(), "upload");
 }
 
-bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record,
-                             bool wait, size_t stagedBytes) {
+bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>& record, bool wait,
+                             size_t stagedBytes) {
     constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
     constexpr uint32_t kMaxPendingUploads = 512;
     const std::lock_guard lock(m_mutex);
@@ -214,7 +214,7 @@ bool MetalDevice::submitOnce(const std::function<void(MTL::BlitCommandEncoder*)>
     record(m_pendingBlit.get());
     m_pendingUploadBytes += stagedBytes;
     ++m_pendingUploadCount;
-    if (!wait && !m_recording && m_pendingUploadBytes < kMaxPendingBytes &&
+    if (!wait && m_pendingUploadBytes < kMaxPendingBytes &&
         m_pendingUploadCount < kMaxPendingUploads)
         return true;
     return flushUploads(wait);
@@ -257,7 +257,8 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     const bool memoryless = desc.memoryless && desc.renderTarget && !desc.storage &&
                             desc.data.empty() && m_device->supportsFamily(MTL::GPUFamilyApple1);
     info->setStorageMode(memoryless ? MTL::StorageModeMemoryless : MTL::StorageModePrivate);
-    MTL::TextureUsage usage = memoryless ? MTL::TextureUsageRenderTarget : MTL::TextureUsageShaderRead;
+    MTL::TextureUsage usage =
+        memoryless ? MTL::TextureUsageRenderTarget : MTL::TextureUsageShaderRead;
     if (desc.renderTarget) usage |= MTL::TextureUsageRenderTarget;
     if (desc.storage) usage |= MTL::TextureUsageShaderWrite;
     info->setUsage(usage);
@@ -284,9 +285,9 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
             if (level == 0 && shape.levels == 1) {
                 texture.mipViews.push_back(texture.handle);
             } else {
-                auto view = own(texture.handle->newTextureView(
-                    pixelFormat(shape.format), mtlType, NS::Range::Make(level, 1),
-                    NS::Range::Make(0, shape.layers)));
+                auto view = own(texture.handle->newTextureView(pixelFormat(shape.format), mtlType,
+                                                               NS::Range::Make(level, 1),
+                                                               NS::Range::Make(0, shape.layers)));
                 if (!check(view.get(), nullptr, "newTextureView")) return {};
                 texture.mipViews.push_back(std::move(view));
             }
@@ -298,52 +299,28 @@ TextureHandle MetalDevice::makeTexture(const TextureDesc& desc) {
     if (!memoryless && !texture.depth && shape.samples == 1) {
         const uint32_t levels = desc.generateMipmaps ? 1 : shape.levels;
         const size_t expected = textureDataBytes(shape, levels);
-        auto recordUpload = [&](MTL::BlitCommandEncoder* encoder, MTL::Buffer* src, NS::UInteger baseOffset) {
-            NS::UInteger offset = baseOffset;
+        const auto staging = own(m_device->newBuffer(expected, MTL::ResourceStorageModeShared));
+        if (!check(staging.get(), nullptr, "newBuffer")) return {};
+        if (desc.data.empty())
+            std::memset(staging->contents(), 0, expected);
+        else
+            std::memcpy(staging->contents(), desc.data.data(), expected);
+
+        const auto record = [&](MTL::BlitCommandEncoder* encoder) {
+            NS::UInteger offset = 0;
             for (uint32_t level = 0; level < levels; ++level) {
                 for (uint32_t layer = 0; layer < shape.layers; ++layer) {
                     const TextureRegion region{
                         0,     0,    mipSize(shape.width, level), mipSize(shape.height, level),
                         layer, level};
-                    copyIn(encoder, src, offset, texture.handle.get(), shape, region);
+                    copyIn(encoder, staging.get(), offset, texture.handle.get(), shape, region);
                     offset += textureBytes(shape.format, region.width, region.height);
                 }
             }
             if (desc.generateMipmaps && shape.levels > 1)
                 encoder->generateMipmaps(texture.handle.get());
         };
-
-        bool uploaded = false;
-        {
-            const std::lock_guard lock(m_mutex);
-            if (m_recording && !m_encoder) {
-                const BufferBinding staging =
-                    desc.data.empty() ? stageUpload({}, expected)
-                                      : stageUpload(desc.data.first(expected));
-                if (staging.handle) {
-                    MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
-                    if (!encoder) return {};
-                    recordUpload(encoder, staging.handle, staging.offset);
-                    uploaded = true;
-                }
-            }
-        }
-
-        if (!uploaded) {
-            const auto staging = own(m_device->newBuffer(expected, MTL::ResourceStorageModeShared));
-            if (!check(staging.get(), nullptr, "newBuffer")) return {};
-            if (desc.data.empty())
-                std::memset(staging->contents(), 0, expected);
-            else
-                std::memcpy(staging->contents(), desc.data.data(), expected);
-
-            const bool ok = submitOnce(
-                [&](MTL::BlitCommandEncoder* encoder) {
-                    recordUpload(encoder, staging.get(), 0);
-                },
-                false, expected);
-            if (!ok) return {};
-        }
+        if (!submitOnce(record, false, expected)) return {};
     }
 
     const std::lock_guard lock(m_mutex);

@@ -105,59 +105,25 @@ BufferHandle MetalDevice::allocateBuffer(size_t size, BufferUsage usage, bool tr
     return {m_buffers.insert(std::move(buffer))};
 }
 
-MetalDevice::BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data,
-                                                    size_t zeroBytes) {
-    const size_t size = data.empty() ? zeroBytes : data.size();
+MetalDevice::BufferBinding MetalDevice::stageUpload(std::span<const std::byte> data) {
     const BufferSlice slice =
-        m_staging[m_frameIndex].reserve(BufferUsage::Storage, size, [&](size_t capacity) {
+        m_staging[m_frameIndex].reserve(BufferUsage::Storage, data.size(), [&](size_t capacity) {
             return allocateBuffer(capacity, BufferUsage::Storage, true,
                                   MTL::ResourceStorageModeShared);
         });
     if (!slice) return {};
     MTL::Buffer* staging = m_buffers.find(slice.buffer.id)->handle.get();
-    std::byte* dst = static_cast<std::byte*>(staging->contents()) + slice.offset;
-    if (data.empty())
-        std::memset(dst, 0, size);
-    else
-        std::memcpy(dst, data.data(), size);
+    std::memcpy(static_cast<std::byte*>(staging->contents()) + slice.offset, data.data(),
+                data.size());
     return {slice.buffer.id, slice.offset, staging};
 }
 
 bool MetalDevice::uploadBuffer(MTL::Buffer* dest, uint32_t offset,
                                std::span<const std::byte> data) {
-    const bool aligned = offset % 4 == 0 && data.size() % 4 == 0;
-    const auto recordCopyBytes = [&](MTL::ComputeCommandEncoder* encoder, MTL::Buffer* src,
-                                     NS::UInteger srcOffset) {
-        const std::array<uint32_t, 2> range{offset, static_cast<uint32_t>(data.size())};
-        encoder->setBuffer(src, srcOffset, 0);
-        encoder->setBuffer(dest, 0, 1);
-        encoder->setBytes(range.data(), sizeof(range), 2);
-        encoder->dispatchThreadgroups(MTL::Size::Make((data.size() + 63) / 64, 1, 1),
-                                      MTL::Size::Make(64, 1, 1));
-    };
-
-    if (m_recording && !m_encoder) {
-        const BufferBinding staging = stageUpload(data);
-        if (!staging.handle) return false;
-        if (aligned) {
-            MTL::BlitCommandEncoder* encoder = ensureBlitEncoder();
-            if (!encoder) return false;
-            encoder->copyFromBuffer(staging.handle, staging.offset, dest, offset, data.size());
-            return true;
-        }
-        MTL::ComputeCommandEncoder* encoder = ensureComputeEncoder(m_copyBytes.get());
-        if (!encoder) return false;
-        recordCopyBytes(encoder, staging.handle, staging.offset);
-        m_encodedComputeBuffers[0] = nullptr;
-        m_encodedComputeBuffers[1] = nullptr;
-        m_dirtyCompute.markAll();
-        return true;
-    }
-
     const auto staging =
         own(m_device->newBuffer(data.data(), data.size(), MTL::ResourceStorageModeShared));
     if (!check(staging.get(), nullptr, "newBuffer")) return false;
-    if (aligned) {
+    if (offset % 4 == 0 && data.size() % 4 == 0) {
         return submitOnce(
             [&](MTL::BlitCommandEncoder* encoder) {
                 encoder->copyFromBuffer(staging.get(), 0, dest, offset, data.size());
@@ -169,8 +135,13 @@ bool MetalDevice::uploadBuffer(MTL::Buffer* dest, uint32_t offset,
     MTL::CommandBuffer* commands = m_queue->commandBuffer();
     MTL::ComputeCommandEncoder* encoder = commands->computeCommandEncoder();
     if (!check(encoder, nullptr, "computeCommandEncoder")) return false;
+    const std::array<uint32_t, 2> range{offset, static_cast<uint32_t>(data.size())};
     encoder->setComputePipelineState(m_copyBytes.get());
-    recordCopyBytes(encoder, staging.get(), 0);
+    encoder->setBuffer(staging.get(), 0, 0);
+    encoder->setBuffer(dest, 0, 1);
+    encoder->setBytes(range.data(), sizeof(range), 2);
+    encoder->dispatchThreadgroups(MTL::Size::Make((data.size() + 63) / 64, 1, 1),
+                                  MTL::Size::Make(64, 1, 1));
     encoder->endEncoding();
     watch(commands, "upload");
     commands->commit();
@@ -268,8 +239,8 @@ ShaderHandle MetalDevice::createShader(const ShaderDesc& desc) {
         return {};
     }
     Translation translation;
-    if (!translate(desc, TARGET_OS_IPHONE != 0, m_limits.textureSlots,
-                   m_limits.storageTextureSlots, m_limits.rayQuery, translation))
+    if (!translate(desc, TARGET_OS_IPHONE != 0, m_limits.textureSlots, m_limits.storageTextureSlots,
+                   m_limits.rayQuery, translation))
         return {};
 
     NS::Error* error = nullptr;
@@ -421,8 +392,7 @@ PipelineHandle MetalDevice::createComputePipeline(const ComputePipelineDesc& des
         }
         function = found->function;
         used = found->used;
-        threadgroupSize =
-            MTL::Size::Make(found->localSizeX, found->localSizeY, found->localSizeZ);
+        threadgroupSize = MTL::Size::Make(found->localSizeX, found->localSizeY, found->localSizeZ);
     }
 
     const auto info = own(MTL::ComputePipelineDescriptor::alloc()->init());
@@ -435,8 +405,8 @@ PipelineHandle MetalDevice::createComputePipeline(const ComputePipelineDesc& des
     pipeline.compute = true;
     pipeline.computeMask = used;
     pipeline.threadgroupSize = threadgroupSize;
-    pipeline.computeState =
-        own(m_device->newComputePipelineState(info.get(), MTL::PipelineOptionNone, nullptr, &error));
+    pipeline.computeState = own(
+        m_device->newComputePipelineState(info.get(), MTL::PipelineOptionNone, nullptr, &error));
     if (!check(pipeline.computeState.get(), error, "newComputePipelineState")) return {};
     recordArchive(info.get());
 

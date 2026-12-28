@@ -268,7 +268,7 @@ private:
     MTL::RenderPipelineState* blitPipeline(MTL::PixelFormat format);
     BufferHandle allocateBuffer(size_t size, BufferUsage usage, bool transient,
                                 MTL::ResourceOptions options);
-    BufferBinding stageUpload(std::span<const std::byte> data, size_t zeroBytes = 0);
+    BufferBinding stageUpload(std::span<const std::byte> data);
     bool uploadBuffer(MTL::Buffer* dest, uint32_t offset, std::span<const std::byte> data);
     template <typename Descriptor> void recordArchive(Descriptor* descriptor);
     void watch(MTL::CommandBuffer* commands, const char* what);

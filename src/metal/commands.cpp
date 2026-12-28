@@ -146,6 +146,7 @@ bool MetalDevice::endFrame() {
     }
     if (m_drawable) m_commands->presentDrawable(m_drawable.get());
     watch(m_commands.get(), "frame");
+    flushUploads(false);
     m_commands->commit();
     m_submitted[m_frameIndex] = m_commands;
     m_commands.reset();
