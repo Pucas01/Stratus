@@ -41,6 +41,7 @@ bool D3D12Device::splitSubmit(const std::vector<ID3D12CommandList*>& parts) {
     for (size_t i = 0; i < m_openGroups.size(); ++i)
         Recorder::emitPopGroup();
     if (!check(m_list->Close(), "Close")) return false;
+    flushUploads(false);
     ID3D12CommandList* before[] = {m_list.Get()};
     m_queue->ExecuteCommandLists(1, before);
     if (!parts.empty())
@@ -111,6 +112,7 @@ bool D3D12Device::endFrame() {
         transition(m_list.Get(), m_backBuffers[m_backIndex].Get(),
                    D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     m_recording = false;
+    flushUploads(false);
     bool ok = check(m_list->Close(), "Close");
     if (ok) {
         ID3D12CommandList* lists[] = {m_list.Get()};

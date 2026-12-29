@@ -11,6 +11,14 @@ namespace {
 
 constexpr std::array<std::byte, 16> kDefaultBytes{};
 constexpr uint32_t kOpaqueWhite = 0xFFFFFFFF;
+constexpr size_t kStagingChunkBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxFreeChunks = 8;
+constexpr size_t kMaxPendingBytes = 64 * 1024 * 1024;
+constexpr uint32_t kMaxPendingUploads = 512;
+
+size_t alignUp(size_t value, size_t alignment) {
+    return (value + alignment - 1) / alignment * alignment;
+}
 
 constexpr const char* kBlitSource = R"(
 cbuffer Area : register(b0) {
@@ -366,23 +374,87 @@ void D3D12Device::collectGarbage() {
     const uint64_t frame = m_frameFence->GetCompletedValue();
     std::erase_if(m_garbage, [frame](const auto& entry) { return entry.first <= frame; });
     const uint64_t upload = m_uploadFence->GetCompletedValue();
-    std::erase_if(m_submissions,
-                  [upload](const Submission& entry) { return entry.value <= upload; });
+    std::erase_if(m_submissions, [this, upload](Submission& entry) {
+        if (entry.value > upload) return false;
+        recycle(entry);
+        return true;
+    });
+}
+
+void D3D12Device::recycle(Submission& submission) {
+    for (StagingChunk& chunk : submission.chunks) {
+        if (m_freeChunks.size() >= kMaxFreeChunks) break;
+        chunk.used = 0;
+        m_freeChunks.push_back(std::move(chunk));
+    }
+    submission.chunks.clear();
+}
+
+bool D3D12Device::stage(Submission& submission, size_t size, StagingSlice& slice) {
+    const bool shared = size <= kStagingChunkBytes;
+    if (shared && !submission.chunks.empty()) {
+        StagingChunk& chunk = submission.chunks.back();
+        const size_t offset = alignUp(chunk.used, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
+        if (offset + size <= kStagingChunkBytes) {
+            chunk.used = offset + size;
+            submission.stagedBytes += size;
+            slice = {chunk.buffer.Get(), chunk.mapped + offset, offset};
+            return true;
+        }
+    }
+
+    StagingChunk chunk;
+    if (shared && !m_freeChunks.empty()) {
+        chunk = std::move(m_freeChunks.back());
+        m_freeChunks.pop_back();
+    } else {
+        chunk.buffer = allocate(D3D12_HEAP_TYPE_UPLOAD, shared ? kStagingChunkBytes : size,
+                                D3D12_RESOURCE_STATE_GENERIC_READ);
+        void* mapped = nullptr;
+        if (!chunk.buffer || !check(chunk.buffer->Map(0, nullptr, &mapped), "Map")) return false;
+        chunk.mapped = static_cast<std::byte*>(mapped);
+    }
+    chunk.used = size;
+    submission.stagedBytes += size;
+    slice = {chunk.buffer.Get(), chunk.mapped, 0};
+    if (shared)
+        submission.chunks.push_back(std::move(chunk));
+    else
+        submission.keep.emplace_back(chunk.buffer);
+    return true;
 }
 
 bool D3D12Device::submitOnce(const std::function<bool(Submission&)>& record, bool wait) {
-    collectGarbage();
-    Submission submission;
-    if (!check(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                IID_PPV_ARGS(&submission.allocator)),
-               "CreateCommandAllocator") ||
-        !check(m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                           submission.allocator.Get(), nullptr,
-                                           IID_PPV_ARGS(&submission.list)),
-               "CreateCommandList"))
+    const std::lock_guard lock(m_mutex);
+    if (!m_pending) {
+        collectGarbage();
+        Submission submission;
+        if (!check(m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                    IID_PPV_ARGS(&submission.allocator)),
+                   "CreateCommandAllocator") ||
+            !check(m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                               submission.allocator.Get(), nullptr,
+                                               IID_PPV_ARGS(&submission.list)),
+                   "CreateCommandList"))
+            return false;
+        m_pending = std::move(submission);
+    }
+    if (!record(*m_pending)) {
+        flushUploads(true);
         return false;
-    const bool recorded = record(submission);
-    if (!check(submission.list->Close(), "Close") || !recorded) return false;
+    }
+    if (!wait && ++m_pending->count < kMaxPendingUploads &&
+        m_pending->stagedBytes < kMaxPendingBytes)
+        return true;
+    return flushUploads(wait);
+}
+
+bool D3D12Device::flushUploads(bool wait) {
+    const std::lock_guard lock(m_mutex);
+    if (!m_pending) return true;
+    Submission submission = std::move(*m_pending);
+    m_pending.reset();
+    if (!check(submission.list->Close(), "Close")) return false;
     ID3D12CommandList* lists[] = {submission.list.Get()};
     m_queue->ExecuteCommandLists(1, lists);
     submission.value = ++m_uploadValue;
@@ -399,8 +471,11 @@ bool D3D12Device::isLost() const {
 
 void D3D12Device::waitIdle() {
     const std::lock_guard lock(m_mutex);
+    flushUploads(false);
     if (!check(m_queue->Signal(m_uploadFence.Get(), ++m_uploadValue), "Signal")) return;
     waitFor(m_uploadFence.Get(), m_uploadValue);
+    for (Submission& submission : m_submissions)
+        recycle(submission);
     m_submissions.clear();
     if (!m_recording) m_garbage.clear();
 }

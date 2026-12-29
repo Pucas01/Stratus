@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -114,11 +115,26 @@ struct Memory {
     size_t samplerPage = 0;
 };
 
+struct StagingChunk {
+    ComPtr<ID3D12Resource> buffer;
+    std::byte* mapped = nullptr;
+    size_t used = 0;
+};
+
+struct StagingSlice {
+    ID3D12Resource* buffer = nullptr;
+    std::byte* mapped = nullptr;
+    size_t offset = 0;
+};
+
 struct Submission {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
     std::vector<ComPtr<IUnknown>> keep;
-    std::unique_ptr<GpuDescriptors> views;
+    std::vector<std::unique_ptr<GpuDescriptors>> views;
+    std::vector<StagingChunk> chunks;
+    size_t stagedBytes = 0;
+    uint32_t count = 0;
     uint64_t value = 0;
 };
 
@@ -321,6 +337,9 @@ private:
     BufferSlice reserveStaging(size_t size, size_t& offset);
 
     bool submitOnce(const std::function<bool(Submission&)>& record, bool wait);
+    bool flushUploads(bool wait);
+    bool stage(Submission& submission, size_t size, StagingSlice& slice);
+    void recycle(Submission& submission);
     uint32_t sampleCounts() const;
     void createViews(Texture& texture);
     void releaseViews(Texture& texture);
@@ -398,6 +417,8 @@ private:
     HandleTable<Readback> m_readbacks;
     std::vector<std::pair<uint64_t, ComPtr<IUnknown>>> m_garbage;
     std::vector<Submission> m_submissions;
+    std::optional<Submission> m_pending;
+    std::vector<StagingChunk> m_freeChunks;
     std::array<Frame, kFramesInFlight> m_frames;
     uint32_t m_frameIndex = 0;
 

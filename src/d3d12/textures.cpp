@@ -318,11 +318,8 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
                         size_t{placed.back().Footprint.RowPitch} * blockRows(shape.format, height);
                 }
             }
-            const ComPtr<ID3D12Resource> staging =
-                allocate(D3D12_HEAP_TYPE_UPLOAD, size, D3D12_RESOURCE_STATE_GENERIC_READ);
-            void* mapped = nullptr;
-            if (!staging || !check(staging->Map(0, nullptr, &mapped), "Map")) return false;
-            submission.keep.emplace_back(staging);
+            StagingSlice staging;
+            if (!stage(submission, size, staging)) return false;
 
             const std::byte* source = desc.data.empty() ? nullptr : desc.data.data();
             size_t index = 0;
@@ -330,16 +327,17 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
                 const size_t rowBytes = textureBytes(shape.format, mipSize(shape.width, level), 1);
                 const uint32_t rows = blockRows(shape.format, mipSize(shape.height, level));
                 for (uint32_t layer = 0; layer < shape.layers; ++layer, ++index) {
-                    writeRows(static_cast<std::byte*>(mapped) + placed[index].Offset,
+                    writeRows(staging.mapped + placed[index].Offset,
                               placed[index].Footprint.RowPitch, source, rowBytes, rows);
                     if (source) source += rowBytes * rows;
                     const auto to =
                         subresourceLocation(texture.resource.Get(), level + layer * shape.levels);
-                    const auto from = bufferLocation(staging.Get(), placed[index]);
+                    D3D12_PLACED_SUBRESOURCE_FOOTPRINT shifted = placed[index];
+                    shifted.Offset += staging.offset;
+                    const auto from = bufferLocation(staging.buffer, shifted);
                     list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
                 }
             }
-            staging->Unmap(0, nullptr);
             transition(list, texture.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, kSampled);
 
             if (!desc.generateMipmaps || shape.levels < 2) return true;
@@ -347,10 +345,11 @@ TextureHandle D3D12Device::makeTexture(const TextureDesc& desc) {
                 logging::error("d3d12", "mipmaps cannot be generated for this format");
                 return false;
             }
-            submission.views = std::make_unique<GpuDescriptors>();
-            submission.views->init(m_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                                   shape.levels * shape.layers);
-            return recordMipmaps(list, *submission.views, texture);
+            GpuDescriptors& views =
+                *submission.views.emplace_back(std::make_unique<GpuDescriptors>());
+            views.init(m_device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                       shape.levels * shape.layers);
+            return recordMipmaps(list, views, texture);
         },
         false);
     if (!ok) {
