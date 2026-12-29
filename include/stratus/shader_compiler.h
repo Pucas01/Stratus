@@ -5,6 +5,7 @@
 
 #include "stratus/stratus.h"
 
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -26,12 +27,29 @@ struct ShaderSource {
     const char* entryPoint = "main";
 };
 
-/// @brief Compiles shader source to SPIR-V and caches the result.
+/// @brief Code Slang hands to CustomShaders::build.
+enum class ShaderFormat { SpirV, Glsl };
+
+/// @brief How a custom Device's shaders are built.
+struct CustomShaders {
+    ShaderFormat input = ShaderFormat::SpirV;
+    /// File extension of cached shaders.
+    const char* extension = "bin";
+    /// Change it to discard cached shaders when build changes.
+    uint32_t version = 0;
+    /// Returns the bytes Device::createShader takes, or nothing on failure.
+    std::vector<std::byte> (*build)(std::span<const std::byte> code, ShaderStage stage) = nullptr;
+};
+
+/// @brief Applies to compilers created afterwards.
+void setCustomShaders(const CustomShaders& shaders);
+
+/// @brief Compiles shader source to SPIR-V, or a custom format, and caches the result.
 class ShaderCompiler {
 public:
     virtual ~ShaderCompiler() = default;
 
-    /// @brief Returns cached SPIR-V, or compiles it.
+    /// @brief Returns the cached shader, or compiles it.
     /// @return Empty on failure, with the compiler output logged.
     virtual std::vector<std::byte> compile(const ShaderSource& source) = 0;
     /// @brief False when built without Slang, so only cached shaders load.

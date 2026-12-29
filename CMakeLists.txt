@@ -9,6 +9,10 @@ option(STRATUS_BUILD_EXAMPLES "Build the Stratus examples" ${PROJECT_IS_TOP_LEVE
 
 option(STRATUS_IMGUI "Build the Dear ImGui renderer" ${PROJECT_IS_TOP_LEVEL})
 
+option(STRATUS_BACKENDS "Build the built-in backends. Turn off to supply your own Device" ON)
+
+set(STRATUS_SLANG_TARGET "" CACHE STRING "Link this Slang target instead of finding a release")
+
 option(STRATUS_OPENGL "Build the OpenGL and OpenGL ES backend" ON)
 
 option(STRATUS_SLANG "Compile shader source at runtime with Slang" ON)
@@ -28,12 +32,15 @@ if(EMSCRIPTEN)
     set(STRATUS_SLANG OFF)
     set(STRATUS_IMGUI OFF)
 endif()
+if(NOT STRATUS_BACKENDS)
+    set(STRATUS_OPENGL OFF)
+    set(STRATUS_D3D12 OFF)
+endif()
 
 find_package(Threads REQUIRED)
 
 include(FetchContent)
-if(EMSCRIPTEN)
-    set(STRATUS_PLATFORM web)
+if(EMSCRIPTEN OR NOT STRATUS_BACKENDS)
 elseif(APPLE)
     FetchContent_Declare(metal-cpp
         GIT_REPOSITORY https://github.com/apple/metal-cpp
@@ -73,7 +80,7 @@ else()
     FetchContent_MakeAvailable(vk-bootstrap VulkanMemoryAllocator)
 endif()
 
-if((STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl) OR (APPLE AND NOT TARGET spirv-cross-msl)
+if((STRATUS_OPENGL AND NOT TARGET spirv-cross-glsl) OR (APPLE AND STRATUS_BACKENDS AND NOT TARGET spirv-cross-msl)
    OR (STRATUS_D3D12 AND NOT TARGET spirv-cross-hlsl))
     set(SPIRV_CROSS_CLI OFF CACHE BOOL "" FORCE)
     set(SPIRV_CROSS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
@@ -94,6 +101,8 @@ endif()
 
 if(EMSCRIPTEN)
     set(STRATUS_PLATFORM web)
+elseif(NOT STRATUS_BACKENDS)
+    set(STRATUS_PLATFORM none)
 elseif(APPLE)
     set(STRATUS_PLATFORM apple)
 elseif(WIN32)
@@ -116,7 +125,8 @@ add_library(stratus STATIC
 add_library(stratus::stratus ALIAS stratus)
 
 target_include_directories(stratus PUBLIC include PRIVATE src)
-if(EMSCRIPTEN)
+if(NOT STRATUS_BACKENDS)
+elseif(EMSCRIPTEN)
     target_sources(stratus PRIVATE
         src/webgpu/commands.cpp
         src/webgpu/device.cpp
@@ -164,7 +174,10 @@ endif()
 
 include(cmake/Slang.cmake)
 target_compile_definitions(stratus PRIVATE STRATUS_SLANG_VERSION="${STRATUS_SLANG_VERSION}")
-if(STRATUS_SLANG)
+if(STRATUS_SLANG AND STRATUS_SLANG_TARGET)
+    target_link_libraries(stratus PRIVATE ${STRATUS_SLANG_TARGET})
+    target_compile_definitions(stratus PRIVATE STRATUS_HAS_SLANG)
+elseif(STRATUS_SLANG)
     stratus_use_slang(stratus)
 endif()
 

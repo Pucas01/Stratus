@@ -30,9 +30,14 @@ uint64_t hashBytes(uint64_t hash, std::string_view bytes) {
     return hash * kHashPrime;
 }
 
-std::string cacheName(const ShaderSource& source) {
-    const std::string settings = std::to_string(kCacheFormat) + " " STRATUS_SLANG_VERSION " " +
-                                 std::to_string(static_cast<int>(source.stage));
+CustomShaders s_custom;
+
+std::string cacheName(const ShaderSource& source, const CustomShaders& custom) {
+    std::string settings = std::to_string(kCacheFormat) + " " STRATUS_SLANG_VERSION " " +
+                           std::to_string(static_cast<int>(source.stage));
+    if (custom.build)
+        settings += " " + std::to_string(static_cast<int>(custom.input)) + " " +
+                    std::to_string(custom.version);
     uint64_t hashes[2] = {kFirstSeed, kSecondSeed};
     for (uint64_t& hash : hashes) {
         hash = hashBytes(hash, settings);
@@ -40,28 +45,28 @@ std::string cacheName(const ShaderSource& source) {
         hash = hashBytes(hash, source.code);
     }
     char name[40] = {};
-    std::snprintf(name, sizeof(name), "%016llx%016llx.spv",
+    std::snprintf(name, sizeof(name), "%016llx%016llx.",
                   static_cast<unsigned long long>(hashes[0]),
                   static_cast<unsigned long long>(hashes[1]));
-    return name;
+    return name + std::string(custom.build ? custom.extension : "spv");
 }
 
 std::filesystem::path utf8Path(const char* text) {
     return std::filesystem::path(reinterpret_cast<const char8_t*>(text));
 }
 
-std::vector<std::byte> readSpirv(const std::filesystem::path& path) {
+std::vector<std::byte> readCached(const std::filesystem::path& path, bool spirv) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) return {};
     const std::streamoff size = file.tellg();
-    if (size < static_cast<std::streamoff>(sizeof(kSpirvMagic)) || size % sizeof(uint32_t) != 0)
-        return {};
+    if (size < static_cast<std::streamoff>(sizeof(kSpirvMagic))) return {};
     std::vector<std::byte> code(static_cast<size_t>(size));
     file.seekg(0);
     file.read(reinterpret_cast<char*>(code.data()), size);
+    if (!file) return {};
     uint32_t magic = 0;
     std::memcpy(&magic, code.data(), sizeof(magic));
-    if (!file || magic != kSpirvMagic) return {};
+    if (spirv && (size % sizeof(uint32_t) != 0 || magic != kSpirvMagic)) return {};
     return code;
 }
 
@@ -103,6 +108,7 @@ public:
     }
 
 private:
+    const CustomShaders m_custom = s_custom;
     std::filesystem::path m_cache;
     std::filesystem::path m_shipped;
 
@@ -121,15 +127,16 @@ std::vector<std::byte> CachingCompiler::compile(const ShaderSource& source) {
         logging::error("shader", "there is no source to compile");
         return {};
     }
-    const std::string name = cacheName(source);
+    const std::string name = cacheName(source, m_custom);
     for (const std::filesystem::path* directory : {&m_shipped, &m_cache}) {
         if (directory->empty()) continue;
-        std::vector<std::byte> cached = readSpirv(*directory / name);
+        std::vector<std::byte> cached = readCached(*directory / name, !m_custom.build);
         if (!cached.empty()) return cached;
     }
 
 #if defined(STRATUS_HAS_SLANG)
     std::vector<std::byte> code = build(source);
+    if (!code.empty() && m_custom.build) code = m_custom.build(code, source.stage);
     if (!code.empty() && !m_cache.empty()) writeSpirv(m_cache / name, code);
     return code;
 #else
@@ -167,8 +174,9 @@ std::vector<std::byte> CachingCompiler::build(const ShaderSource& source) {
     Slang::ComPtr<slang::IBlob> log;
     {
         slang::TargetDesc target{};
-        target.format = SLANG_SPIRV;
-        target.profile = global->findProfile("spirv_1_5");
+        const bool glsl = m_custom.build && m_custom.input == ShaderFormat::Glsl;
+        target.format = glsl ? SLANG_GLSL : SLANG_SPIRV;
+        target.profile = global->findProfile(glsl ? "glsl_460" : "spirv_1_5");
 
         const slang::PreprocessorMacroDesc macros[] = {
             {"SV_VertexID", "SV_VulkanVertexID"},
@@ -226,6 +234,10 @@ std::vector<std::byte> CachingCompiler::build(const ShaderSource& source) {
 #endif
 
 } // namespace
+
+void setCustomShaders(const CustomShaders& shaders) {
+    s_custom = shaders;
+}
 
 std::unique_ptr<ShaderCompiler> createShaderCompiler(const ShaderCompilerDesc& desc) {
     return std::make_unique<CachingCompiler>(desc);
