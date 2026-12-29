@@ -33,6 +33,12 @@ Use it if you want to control how things get drawn without writing raw Vulkan (f
 - WebGPU
 - WebGL 2
 
+You can also turn these off and [plug in your own](docs/integration.md#custom-backend-custom).
+
+### Limitations
+
+The [per-backend table](docs/integration.md#limitations-limitations) has the details.
+
 See [CONTRIBUTING.md](CONTRIBUTING.md) to build it and run the examples.
 
 ### License

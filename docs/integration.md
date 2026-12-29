@@ -31,6 +31,9 @@ The last block copies the Slang libraries next to your program on Windows and ma
 | `STRATUS_OPENGL` | On, always off on Apple and the web | Build the OpenGL and OpenGL ES backend |
 | `STRATUS_D3D12` | On, Windows only | Build the Direct3D 12 backend |
 | `STRATUS_IMGUI` | Off, not available on the web | Build the `stratus::imgui` library |
+| `STRATUS_WEBGL` | Off, Emscripten only | Build the WebGL 2 backend next to WebGPU |
+| `STRATUS_BACKENDS` | On | Build the built-in backends. Off to [supply your own](#custom) |
+| `STRATUS_SLANG_TARGET` | Empty | CMake target of a Slang you built |
 
 ## Draw a triangle
 
@@ -163,6 +166,9 @@ You choose the backend with `DeviceDesc::backend` when you create the device.
 | OpenGL 4.3 | `stratus::Backend::OpenGL` | Linux, Windows |
 | OpenGL ES 3.2 | `stratus::Backend::OpenGLES` | Linux, Android |
 | WebGPU | `stratus::Backend::WebGPU` | Web, with Emscripten |
+| WebGL 2 | `stratus::Backend::OpenGLES` | Web, with `STRATUS_WEBGL` |
+
+Not every backend can do everything. See [Limitations](#limitations).
 
 for easy switching, read it from the command line and put the result in `backend`:
 
@@ -209,7 +215,67 @@ auto device = stratus::createDevice({.backend = stratus::Backend::WebGPU,
 
 Call `emscripten_sleep` once per frame so the browser can show it. Build with `emcmake cmake`; linking `stratus::stratus` adds the Emscripten flags it needs.
 
-WebGPU has no compute shaders, storage textures or swizzles yet.
+## Limitations {#limitations}
+
+| Backend | Compute and storage textures | Ray queries | Storage buffers | Wireframe | Runtime shaders |
+|---|---|---|---|---|---|
+| Vulkan | If the adapter can | If the adapter can | Yes | If the adapter can | Yes |
+| Metal | Yes | If the adapter can | Yes | Yes | Yes |
+| Direct3D 12 | Yes | No | Yes | Yes | Yes |
+| OpenGL 4.3 | No | No | Yes | Yes | Yes |
+| OpenGL ES 3.2 | No | No | Yes | No | Yes |
+| WebGPU | No | No | Yes | No | No |
+| WebGL 2 | No | No | No | No | No |
+
+Check at runtime with stratus::Device::supportsCompute, stratus::Device::supportsWireframe,
+stratus::Device::supportsDepthClamp, stratus::Device::supportsFormat and stratus::Device::limits.
+
+Some backends have further gaps:
+
+- WebGPU has no texture swizzles.
+- WebGL 2 has no texture swizzles and cannot read depth textures back.
+- OpenGL ES is not available on Windows. OpenGL and OpenGL ES are not built on Apple platforms.
+
+No backend has these:
+
+- 3D textures
+- Geometry, tessellation or mesh shaders
+- Indirect draws
+
+## Custom backend {#custom}
+
+You can run your own backend behind the Stratus API, for a graphics API Stratus does not cover.
+Derive from stratus::Device and stratus::CommandList, and create your device yourself instead of
+calling stratus::createDevice.
+
+To build Stratus without its own backends:
+
+```cmake
+set(STRATUS_BACKENDS OFF)
+add_subdirectory(external/stratus)
+```
+
+Slang has no release for every platform. If yours has none, build Slang yourself and set
+`STRATUS_SLANG_TARGET` to its CMake target.
+
+### Shaders
+
+Tell the compiler how to turn its output into the bytes your `createShader` takes, before you
+create the compiler:
+
+```cpp
+std::vector<std::byte> buildShader(std::span<const std::byte> code, stratus::ShaderStage stage);
+
+stratus::setCustomShaders({.input = stratus::ShaderFormat::SpirV,
+                           .extension = "myshader",
+                           .version = 1,
+                           .build = &buildShader});
+auto compiler = stratus::createShaderCompiler({.cacheDirectory = "shader_cache"});
+```
+
+`build` receives SPIR-V 1.5, or GLSL 4.60 if `input` is `stratus::ShaderFormat::Glsl`. Return an
+empty vector when it fails. The result is cached, so raise `version` whenever `build` starts
+producing different output.
 
 ## Next
 
