@@ -23,7 +23,17 @@ jobs:
     steps:
       - run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git g++ cmake ninja-build doxygen
+          apt-get install -y --no-install-recommends ca-certificates curl git g++ cmake ninja-build
+      - name: Install Doxygen
+        env:
+          DOXYGEN_VERSION: 1.18.0
+          DOXYGEN_SHA256: 14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
+        run: |
+          curl -fsSL -o /tmp/doxygen.tgz "https://github.com/doxygen/doxygen/releases/download/Release_${DOXYGEN_VERSION//./_}/doxygen-$DOXYGEN_VERSION.linux.bin.tar.gz"
+          echo "$DOXYGEN_SHA256  /tmp/doxygen.tgz" | sha256sum -c
+          tar -xzf /tmp/doxygen.tgz -C /opt
+          echo "/opt/doxygen-$DOXYGEN_VERSION/bin" >> "$GITHUB_PATH"
+        shell: bash
       - uses: actions/checkout@v5
       - run: cmake -S . -B build -G Ninja -DSTRATUS_BACKENDS=OFF -DSTRATUS_SLANG=OFF -DSTRATUS_IMGUI=OFF -DSTRATUS_BUILD_EXAMPLES=OFF
       - run: cmake --build build --target docs
