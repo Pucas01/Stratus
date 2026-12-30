@@ -208,7 +208,7 @@ bool VulkanDevice::flushUploads(bool wait) {
 bool VulkanDevice::submitPending(bool wait) {
     if (!m_pendingUploads) return true;
     Upload entry;
-    entry.commands = std::exchange(m_pendingUploads, VK_NULL_HANDLE);
+    entry.commands = std::exchange(m_pendingUploads, nullptr);
     entry.release = [releases = std::exchange(m_pendingReleases, {})] {
         for (const std::function<void()>& release : releases)
             release();

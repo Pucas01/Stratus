@@ -27,6 +27,12 @@ function(stratus_build_slang out)
         endif()
         set(variant "${ANDROID_ABI}-${ANDROID_PLATFORM}")
         set(suffix .so)
+    elseif(WIN32)
+        set(variant "windows-${CMAKE_SYSTEM_PROCESSOR}")
+        set(suffix .dll)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(variant "linux-x86")
+        set(suffix .so)
     else()
         set(arch "${CMAKE_OSX_ARCHITECTURES}")
         if(NOT arch)
@@ -70,11 +76,51 @@ function(stratus_build_slang out)
 
     set(options "-DSLANG_GENERATORS_PATH=${source}/generators-out/bin" -DSLANG_ENABLE_DXIL=OFF
         -DSLANG_ENABLE_SLANGC=OFF -DSLANG_ENABLE_SLANGI=OFF -DSLANG_ENABLE_SLANGRT=OFF)
+    set(toolchain "${CMAKE_TOOLCHAIN_FILE}")
+    if(VCPKG_CHAINLOAD_TOOLCHAIN_FILE)
+        set(toolchain "${VCPKG_CHAINLOAD_TOOLCHAIN_FILE}")
+    endif()
     if(ANDROID)
         set(built "${source}/build-android-${ANDROID_ABI}")
         _stratus_slang_step("${root}/configure.log" "${source}"
             "${CMAKE_COMMAND}" --preset ${preset} ${options} "-DANDROID_PLATFORM=${ANDROID_PLATFORM}")
         set(build_command --build --preset ${preset}-release)
+    elseif(WIN32)
+        set(built "${source}/build-windows")
+        file(APPEND "${source}/CMakeLists.txt"
+            "\nset_target_properties(slang slang-glslang slang-glsl-module PROPERTIES PREFIX \"\")\n")
+        _stratus_slang_step("${root}/configure.log" "${source}"
+            "${CMAKE_COMMAND}" -S . -B "${built}" -G Ninja ${options}
+            "-DCMAKE_TOOLCHAIN_FILE=${toolchain}"
+            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS} -DSLANG_MCALL="
+            "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS} -DSLANG_MCALL="
+            "-DCMAKE_SHARED_LINKER_FLAGS=-static -s"
+            "-DCMAKE_MODULE_LINKER_FLAGS=-static -s"
+            -DSLANG_ENABLE_SPLIT_DEBUG_INFO=OFF
+            -DSLANG_ENABLE_GFX=OFF -DSLANG_ENABLE_SLANG_RHI=OFF -DSLANG_ENABLE_TESTS=OFF
+            -DSLANG_ENABLE_SLANGD=OFF -DSLANG_ENABLE_REPLAYER=OFF -DSLANG_SLANG_LLVM_FLAVOR=DISABLE
+            -DSLANG_ENABLE_EXAMPLES=OFF -DSLANG_ENABLE_XLIB=OFF)
+        set(build_command --build "${built}")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(built "${source}/build-linux")
+        if(toolchain)
+            list(APPEND options "-DCMAKE_TOOLCHAIN_FILE=${toolchain}")
+        endif()
+        _stratus_slang_step("${root}/configure.log" "${source}"
+            "${CMAKE_COMMAND}" -S . -B "${built}" -G Ninja ${options}
+            -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+            "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+            "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}"
+            "-DCMAKE_CXX_FLAGS=${CMAKE_CXX_FLAGS}"
+            "-DCMAKE_SHARED_LINKER_FLAGS=${CMAKE_SHARED_LINKER_FLAGS} -s"
+            "-DCMAKE_MODULE_LINKER_FLAGS=${CMAKE_MODULE_LINKER_FLAGS} -s"
+            -DSLANG_ENABLE_SPLIT_DEBUG_INFO=OFF
+            -DSLANG_ENABLE_GFX=OFF -DSLANG_ENABLE_SLANG_RHI=OFF -DSLANG_ENABLE_TESTS=OFF
+            -DSLANG_ENABLE_SLANGD=OFF -DSLANG_ENABLE_REPLAYER=OFF -DSLANG_SLANG_LLVM_FLAVOR=DISABLE
+            -DSLANG_ENABLE_EXAMPLES=OFF -DSLANG_ENABLE_XLIB=OFF)
+        set(build_command --build "${built}")
     else()
         set(built "${source}/build-ios")
         if(CMAKE_TOOLCHAIN_FILE)
@@ -104,6 +150,9 @@ function(stratus_build_slang out)
     file(COPY ${headers} ${version_header} DESTINATION "${package}/include")
     file(COPY "${source}/LICENSE" DESTINATION "${package}")
     file(GLOB libraries "${built}/Release/lib/*.so" "${built}/Release/lib/*.dylib")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        file(GLOB libraries "${built}/Release/lib/*.so*")
+    endif()
     foreach(library ${libraries})
         get_filename_component(name "${library}" NAME)
         if(ANDROID)
@@ -116,6 +165,8 @@ function(stratus_build_slang out)
             if(NOT result EQUAL 0)
                 message(FATAL_ERROR "Could not strip ${name}")
             endif()
+        elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            file(COPY "${library}" DESTINATION "${package}/lib")
         else()
             file(COPY "${library}" DESTINATION "${package}/lib")
             if(name MATCHES "\\.so$")
@@ -124,8 +175,17 @@ function(stratus_build_slang out)
             endif()
         endif()
     endforeach()
-    if(NOT EXISTS "${package}/lib/libslang-compiler${suffix}")
-        message(FATAL_ERROR "The Slang build produced no libslang-compiler${suffix}. See ${root}/build.log")
+    set(required "${package}/lib/libslang-compiler${suffix}")
+    if(WIN32)
+        file(GLOB runtime "${built}/Release/bin/*.dll")
+        file(COPY ${runtime} DESTINATION "${package}/bin")
+        file(MAKE_DIRECTORY "${package}/lib")
+        file(COPY_FILE "${built}/Release/lib/libslang-compiler.dll.a"
+            "${package}/lib/slang-compiler.lib")
+        set(required "${package}/bin/slang-compiler.dll")
+    endif()
+    if(NOT EXISTS "${required}")
+        message(FATAL_ERROR "The Slang build produced no ${required}. See ${root}/build.log")
     endif()
     file(TOUCH "${package}/complete")
     file(REMOVE_RECURSE "${source}")

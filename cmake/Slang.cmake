@@ -6,9 +6,13 @@ function(stratus_use_slang target)
     if(NOT slang_dir)
         set(slang_dir "$ENV{STRATUS_SLANG_DIR}")
     endif()
-    if(NOT slang_dir AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+    if(NOT slang_dir AND (ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS"
+            OR (CMAKE_SIZEOF_VOID_P EQUAL 4 AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))))
         include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/SlangSource.cmake")
         stratus_build_slang(slang_dir)
+        if(WIN32)
+            set(slang_definitions "SLANG_MCALL=")
+        endif()
     endif()
     if(NOT slang_dir)
         if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES "ARM|arm")
@@ -48,13 +52,14 @@ function(stratus_use_slang target)
 
     add_library(stratus_slang SHARED IMPORTED GLOBAL)
     set_target_properties(stratus_slang PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES "${slang_dir}/include")
+        INTERFACE_INCLUDE_DIRECTORIES "${slang_dir}/include"
+        INTERFACE_COMPILE_DEFINITIONS "${slang_definitions}")
     if(WIN32)
         set_target_properties(stratus_slang PROPERTIES
             IMPORTED_IMPLIB "${slang_dir}/lib/slang-compiler.lib"
             IMPORTED_LOCATION "${slang_dir}/bin/slang-compiler.dll")
         file(GLOB STRATUS_SLANG_RUNTIME "${slang_dir}/bin/slang-compiler.dll"
-            "${slang_dir}/bin/slang-glslang*.dll")
+            "${slang_dir}/bin/slang-glslang*.dll" "${slang_dir}/bin/slang-glsl-module*.dll")
     else()
         set_target_properties(stratus_slang PROPERTIES IMPORTED_LOCATION
             "${slang_dir}/lib/libslang-compiler${CMAKE_SHARED_LIBRARY_SUFFIX}")
