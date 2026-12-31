@@ -760,6 +760,9 @@ public:
     virtual MemoryStats memoryStats() = 0;
     /// @brief Call when the window changes size.
     virtual void resize(uint32_t width, uint32_t height) = 0;
+    /// @brief Replaces the native window, or releases it with a null handle. Call outside a frame.
+    /// @return False if unsupported or the surface could not be created.
+    virtual bool setWindow(const NativeWindow&) { return false; }
     /// @brief Turns waiting for vertical blank on or off.
     virtual void setVsync(bool vsync) = 0;
     /// @brief Starts a frame.

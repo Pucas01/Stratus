@@ -80,6 +80,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
     volkLoadInstance(m_instance.instance);
 
     if (!m_headless) {
+        m_window = desc.window;
         m_surface = m_platform->createVulkanSurface(m_instance.instance, desc.window);
         if (!m_surface) return false;
     }
@@ -179,6 +180,7 @@ bool VulkanDevice::init(const DeviceDesc& desc) {
             return false;
         }
         m_presentQueue = presentQueue.value();
+        m_presentFamily = m_device.get_queue_index(vkb::QueueType::present).value();
     }
     m_graphicsFamily = m_device.get_queue_index(vkb::QueueType::graphics).value();
     m_hasCompute = m_device.queue_families[m_graphicsFamily].queueFlags & VK_QUEUE_COMPUTE_BIT;

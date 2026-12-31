@@ -37,6 +37,16 @@ void OpenGLDevice::resize(uint32_t width, uint32_t height) {
     m_nextHeight = height;
 }
 
+bool OpenGLDevice::setWindow(const NativeWindow& window) {
+    const std::lock_guard lock(m_mutex);
+    if (m_headless) return false;
+    acquire();
+    const bool replaced = !m_recording && m_context->setWindow(window);
+    if (replaced) m_windowless = !window.window;
+    release();
+    return replaced;
+}
+
 bool OpenGLDevice::resizeBackbuffer() {
     const auto width = static_cast<GLsizei>(m_width);
     const auto height = static_cast<GLsizei>(m_height);
@@ -79,7 +89,7 @@ CommandList* OpenGLDevice::beginFrame() {
         m_backbufferDirty = true;
     }
     if (!m_headless &&
-        (m_width == 0 || m_height == 0 || (m_backbufferDirty && !resizeBackbuffer()))) {
+        (m_windowless || m_width == 0 || m_height == 0 || (m_backbufferDirty && !resizeBackbuffer()))) {
         release();
         return nullptr;
     }

@@ -32,6 +32,7 @@ CommandList* VulkanDevice::beginFrame() {
         }
         if (m_lost) return nullptr;
         if (!m_headless) {
+            if (!m_surface || m_surfaceLost) return nullptr;
             if (m_requestedExtent.width == 0 || m_requestedExtent.height == 0) return nullptr;
             if (m_swapchainDirty && (!recreateSwapchain() || m_swapchainDirty)) return nullptr;
         }
@@ -76,6 +77,10 @@ CommandList* VulkanDevice::beginFrame() {
 bool VulkanDevice::acquireImage(const Frame& frame) {
     VkResult acquired = vkAcquireNextImageKHR(m_device.device, m_swapchain.swapchain, UINT64_MAX,
                                               frame.imageAcquired, VK_NULL_HANDLE, &m_imageIndex);
+    if (acquired == VK_ERROR_SURFACE_LOST_KHR) {
+        m_surfaceLost = true;
+        return false;
+    }
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
         m_swapchainDirty = true;
         return false;
@@ -206,7 +211,9 @@ bool VulkanDevice::presentImage() {
     present.pImageIndices = &m_imageIndex;
 
     const VkResult presented = watch(vkQueuePresentKHR(m_presentQueue, &present));
-    if (presented == VK_ERROR_OUT_OF_DATE_KHR)
+    if (presented == VK_ERROR_SURFACE_LOST_KHR)
+        m_surfaceLost = true;
+    else if (presented == VK_ERROR_OUT_OF_DATE_KHR)
         m_swapchainDirty = true;
     else if (presented == VK_SUBOPTIMAL_KHR)
         m_swapchainDirty = !m_compositorRotates || m_swapchainDirty;

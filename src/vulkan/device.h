@@ -58,6 +58,7 @@ public:
     MemoryStats memoryStats() override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
+    bool setWindow(const NativeWindow& window) override;
     CommandList* beginFrame() override;
     bool endFrame() override;
     bool isLost() const override;
@@ -243,6 +244,8 @@ private:
     bool createStorageViews(Texture& texture, const VkImageViewCreateInfo& info);
     bool createAllocator();
     bool recreateSwapchain();
+    bool createSurface();
+    void releaseSurface();
     void destroySwapchainViews();
     void transitionImage(VkImageLayout layout);
 
@@ -278,9 +281,12 @@ private:
     vkb::Device m_device;
     vkb::Swapchain m_swapchain;
     VkSurfaceKHR m_surface = VK_NULL_HANDLE;
+    NativeWindow m_window;
+    std::atomic<bool> m_surfaceLost = false;
     VkQueue m_graphicsQueue = VK_NULL_HANDLE;
     VkQueue m_presentQueue = VK_NULL_HANDLE;
     uint32_t m_graphicsFamily = 0;
+    uint32_t m_presentFamily = 0;
 
     std::vector<VkImage> m_images;
     std::vector<VkImageView> m_imageViews;

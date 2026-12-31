@@ -61,6 +61,7 @@ public:
     MemoryStats memoryStats() override;
     void resize(uint32_t width, uint32_t height) override;
     void setVsync(bool vsync) override;
+    bool setWindow(const NativeWindow& window) override;
     CommandList* beginFrame() override;
     bool record(uint32_t parts,
                 const std::function<void(CommandList&, uint32_t)>& draw) override;
@@ -262,6 +263,7 @@ private:
     std::recursive_mutex m_mutex;
     std::condition_variable_any m_frameEnded;
     uint32_t m_contextDepth = 0;
+    bool m_windowless = false;
     std::unique_ptr<platform::IGlContext> m_context;
     std::unique_ptr<platform::IGlContext> m_shared;
     std::thread::id m_recorder;

@@ -17,6 +17,49 @@ void VulkanDevice::setVsync(bool vsync) {
     m_swapchainDirty = true;
 }
 
+bool VulkanDevice::setWindow(const NativeWindow& window) {
+    const std::lock_guard lock(m_mutex);
+    if (m_headless) return false;
+    if (m_recording) {
+        logging::error("vk", "the window cannot be replaced during a frame");
+        return false;
+    }
+    releaseSurface();
+    m_window = window;
+    m_surfaceLost = false;
+    return !window.window || createSurface();
+}
+
+bool VulkanDevice::createSurface() {
+    m_surface = m_platform->createVulkanSurface(m_instance.instance, m_window);
+    if (!m_surface) return false;
+
+    VkBool32 presentable = VK_FALSE;
+    if (!check(vkGetPhysicalDeviceSurfaceSupportKHR(m_device.physical_device.physical_device,
+                                                    m_presentFamily, m_surface, &presentable),
+               "vkGetPhysicalDeviceSurfaceSupportKHR") ||
+        !presentable) {
+        logging::error("vk", "the adapter cannot present to the new window");
+        releaseSurface();
+        return false;
+    }
+    m_swapchainDirty = true;
+    return true;
+}
+
+void VulkanDevice::releaseSurface() {
+    if (!m_surface) return;
+    {
+        const std::lock_guard queue(m_queueMutex);
+        vkDeviceWaitIdle(m_device.device);
+    }
+    destroySwapchainViews();
+    vkb::destroy_swapchain(m_swapchain);
+    m_swapchain = {};
+    vkb::destroy_surface(m_instance, m_surface);
+    m_surface = VK_NULL_HANDLE;
+}
+
 void VulkanDevice::destroySwapchainViews() {
     for (VkImageView view : m_imageViews)
         vkDestroyImageView(m_device.device, view, nullptr);
@@ -29,10 +72,13 @@ void VulkanDevice::destroySwapchainViews() {
 
 bool VulkanDevice::recreateSwapchain() {
     VkSurfaceCapabilitiesKHR capabilities{};
-    if (!check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_device.physical_device.physical_device,
-                                                         m_surface, &capabilities),
-               "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
+    const VkResult queried = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
+        m_device.physical_device.physical_device, m_surface, &capabilities);
+    if (queried == VK_ERROR_SURFACE_LOST_KHR) {
+        m_surfaceLost = true;
         return false;
+    }
+    if (!check(queried, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR")) return false;
 
     const VkExtent2D extent = m_requestedExtent;
     if (extent.width == 0 || extent.height == 0 || capabilities.maxImageExtent.width == 0 ||
@@ -46,7 +92,7 @@ bool VulkanDevice::recreateSwapchain() {
         vkDeviceWaitIdle(m_device.device);
     }
 
-    vkb::SwapchainBuilder builder(m_device);
+    vkb::SwapchainBuilder builder(m_device, m_surface);
     const bool identity = capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     if (identity) builder.set_pre_transform_flags(VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
 

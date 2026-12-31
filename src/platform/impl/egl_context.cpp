@@ -43,6 +43,9 @@ public:
     void releaseCurrent() override;
     void* procAddress(const char* name) const override;
     void resize(int width, int height) override;
+#if defined(__ANDROID__)
+    bool setWindow(const NativeWindow& window) override;
+#endif
     void swapBuffers() override;
     void setVsync(bool vsync) override;
 
@@ -59,6 +62,7 @@ private:
     EGLConfig m_config = nullptr;
     std::vector<EGLint> m_attributes;
     bool m_shared = false;
+    bool m_vsync = true;
 #if !defined(__ANDROID__)
     wl_egl_window* m_waylandWindow = nullptr;
 #endif
@@ -239,7 +243,20 @@ bool EglContext::makeCurrent() {
     return true;
 }
 
+#if defined(__ANDROID__)
+bool EglContext::setWindow(const NativeWindow& window) {
+    releaseCurrent();
+    if (m_surface != EGL_NO_SURFACE) eglDestroySurface(m_display, m_surface);
+    m_surface = EGL_NO_SURFACE;
+    if (!window.window) return true;
+    if (!createSurface(window, m_config, 0, 0) || !makeCurrent()) return false;
+    setVsync(m_vsync);
+    return true;
+}
+#endif
+
 void EglContext::setVsync(bool vsync) {
+    m_vsync = vsync;
     if (!eglSwapInterval(m_display, vsync ? 1 : 0)) fail("eglSwapInterval");
 }
 

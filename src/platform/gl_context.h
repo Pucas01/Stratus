@@ -1,5 +1,7 @@
 #pragma once
 
+#include "stratus/stratus.h"
+
 #include <memory>
 
 namespace stratus::platform {
@@ -20,6 +22,7 @@ public:
     virtual void releaseCurrent() = 0;
     virtual void* procAddress(const char* name) const = 0;
     virtual void resize(int width, int height) = 0;
+    virtual bool setWindow(const NativeWindow&) { return false; }
     virtual void swapBuffers() = 0;
     virtual void setVsync(bool vsync) = 0;
 };
