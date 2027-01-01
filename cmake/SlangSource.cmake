@@ -130,6 +130,7 @@ function(stratus_build_slang out)
             "${CMAKE_COMMAND}" -S . -B "${built}" -G Ninja ${options}
             -DCMAKE_BUILD_TYPE=Release
             -DCMAKE_SYSTEM_NAME=iOS
+            -DCMAKE_MACOSX_BUNDLE=OFF
             "-DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}"
             "-DCMAKE_OSX_ARCHITECTURES=${arch}"
             "-DCMAKE_OSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
