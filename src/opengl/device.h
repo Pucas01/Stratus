@@ -25,6 +25,7 @@
 namespace stratus::opengl {
 
 inline constexpr uint32_t kFramesInFlight = 2;
+inline constexpr unsigned kMaxCompileContexts = 8;
 inline constexpr uint32_t kCachedTextureUnits = 32;
 
 struct GlFormat {
@@ -160,6 +161,7 @@ private:
         uint64_t shaders = 0;
         GLuint name = 0;
         uint32_t uses = 0;
+        GLint baseInstance = -1;
     };
 
     struct BoundUnit {
@@ -212,7 +214,23 @@ private:
         OpenGLDevice& m_device;
     };
 
+    class CompileScope {
+    public:
+        CompileScope(OpenGLDevice& device, bool recording);
+        ~CompileScope();
+        CompileScope(const CompileScope&) = delete;
+        CompileScope& operator=(const CompileScope&) = delete;
+        bool separate() const { return m_context != nullptr; }
+
+    private:
+        OpenGLDevice& m_device;
+        platform::IGlContext* m_context = nullptr;
+        std::optional<Scope> m_scope;
+    };
+
     OpenGLDevice() = default;
+
+    void createCompileContexts();
 
     BufferHandle makeBuffer(const BufferDesc& desc);
     TextureHandle makeTexture(const TextureDesc& desc);
@@ -266,6 +284,10 @@ private:
     bool m_windowless = false;
     std::unique_ptr<platform::IGlContext> m_context;
     std::unique_ptr<platform::IGlContext> m_shared;
+    std::vector<std::unique_ptr<platform::IGlContext>> m_compileContexts;
+    std::vector<platform::IGlContext*> m_idleCompileContexts;
+    std::mutex m_compileMutex;
+    std::condition_variable m_compileIdle;
     std::thread::id m_recorder;
     bool m_usingShared = false;
     std::vector<GLsync> m_uploadFences;

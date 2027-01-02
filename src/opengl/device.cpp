@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <bit>
 #include <string_view>
+#include <thread>
 
 namespace stratus::opengl {
 namespace {
@@ -61,6 +62,7 @@ bool OpenGLDevice::init(const DeviceDesc& desc) {
         }
         m_gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
         m_shared->releaseCurrent();
+        createCompileContexts();
     } else {
         if (!kWebGl)
             logging::warn("gl", "no shared context, other threads wait for the frame to end");
@@ -149,6 +151,44 @@ OpenGLDevice::~OpenGLDevice() {
     m_gl.DeleteRenderbuffers(1, &m_colorBuffer);
     m_gl.DeleteFramebuffers(1, &m_framebuffer);
     m_gl.DeleteFramebuffers(2, m_copyFramebuffers.data());
+}
+
+void OpenGLDevice::createCompileContexts() {
+    const unsigned count =
+        std::clamp(std::thread::hardware_concurrency() / 2, 1u, kMaxCompileContexts);
+    for (unsigned i = 0; i < count; ++i) {
+        std::unique_ptr<platform::IGlContext> context = m_context->createShared();
+        if (!context) return;
+        m_idleCompileContexts.push_back(context.get());
+        m_compileContexts.push_back(std::move(context));
+    }
+}
+
+OpenGLDevice::CompileScope::CompileScope(OpenGLDevice& device, bool recording)
+    : m_device(device) {
+    if (!recording && !device.m_compileContexts.empty()) {
+        std::unique_lock lock(device.m_compileMutex);
+        device.m_compileIdle.wait(lock, [&] { return !device.m_idleCompileContexts.empty(); });
+        m_context = device.m_idleCompileContexts.back();
+        device.m_idleCompileContexts.pop_back();
+        lock.unlock();
+        if (m_context->makeCurrent()) return;
+        lock.lock();
+        device.m_idleCompileContexts.push_back(m_context);
+        device.m_compileIdle.notify_one();
+        m_context = nullptr;
+    }
+    m_scope.emplace(device);
+}
+
+OpenGLDevice::CompileScope::~CompileScope() {
+    if (!m_context) return;
+    m_context->releaseCurrent();
+    {
+        const std::lock_guard lock(m_device.m_compileMutex);
+        m_device.m_idleCompileContexts.push_back(m_context);
+    }
+    m_device.m_compileIdle.notify_one();
 }
 
 void OpenGLDevice::waitIdle() {

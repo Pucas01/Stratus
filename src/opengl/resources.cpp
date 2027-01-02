@@ -631,7 +631,6 @@ SamplerHandle OpenGLDevice::createSampler(const SamplerDesc& desc) {
 }
 
 ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
-    const Scope scope(*this);
     if (desc.code.empty() || desc.code.size() % sizeof(uint32_t) != 0) {
         logging::error("gl", "shader code is not SPIR-V");
         return {};
@@ -640,7 +639,12 @@ ShaderHandle OpenGLDevice::createShader(const ShaderDesc& desc) {
     if (!translate(desc, m_es, m_limits.textureSlots, translation)) return {};
 
     Shader shader{0, desc.stage, std::move(translation.samplers), std::move(translation.source)};
-    if (!m_programCache.enabled() && !compileShader(shader)) return {};
+    if (!m_programCache.enabled()) {
+        const Scope scope(*this);
+        if (!compileShader(shader)) return {};
+        return {m_shaders.insert(std::move(shader))};
+    }
+    const std::lock_guard lock(m_mutex);
     return {m_shaders.insert(std::move(shader))};
 }
 
@@ -714,8 +718,7 @@ void OpenGLDevice::releaseProgram(GLuint name) {
 }
 
 PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
-    const Scope scope(*this);
-    m_applied = {};
+    std::unique_lock lock(m_mutex);
     Shader* vertex = m_shaders.find(desc.vertex.id);
     Shader* fragment = m_shaders.find(desc.fragment.id);
     if (!vertex || !fragment || vertex->stage != ShaderStage::Vertex ||
@@ -777,23 +780,50 @@ PipelineHandle OpenGLDevice::makePipeline(const PipelineDesc& desc) {
     }
 
     const uint64_t shaders = uint64_t{desc.vertex.id} << 32 | desc.fragment.id;
-    const auto shared = std::ranges::find(m_programs, shaders, &Program::shaders);
-    if (shared != m_programs.end()) {
-        pipeline.program = shared->name;
-        ++shared->uses;
-    } else {
-        pipeline.program = linkProgram(*vertex, *fragment);
-        if (!pipeline.program) return {};
-        if constexpr (kWebGl) bindBlocks(pipeline.program);
-        m_programs.push_back({shaders, pipeline.program, 1});
-    }
+    auto shared = std::ranges::find(m_programs, shaders, &Program::shaders);
+    if (shared == m_programs.end()) {
+        Shader vertexCopy = *vertex;
+        Shader fragmentCopy = *fragment;
+        const bool recording = recordingHere();
+        lock.unlock();
 
-    m_gl.UseProgram(pipeline.program);
-    for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit)
-        m_gl.Uniform1i(
-            m_gl.GetUniformLocation(pipeline.program, pipeline.samplers[unit].name.c_str()),
-            static_cast<GLint>(unit));
-    pipeline.baseInstance = m_gl.GetUniformLocation(pipeline.program, "SPIRV_Cross_BaseInstance");
+        const CompileScope compile(*this, recording);
+        const GLuint program = linkProgram(vertexCopy, fragmentCopy);
+        GLint baseInstance = -1;
+        if (program) {
+            if constexpr (kWebGl) bindBlocks(program);
+            m_gl.UseProgram(program);
+            for (size_t unit = 0; unit < pipeline.samplers.size(); ++unit)
+                m_gl.Uniform1i(
+                    m_gl.GetUniformLocation(program, pipeline.samplers[unit].name.c_str()),
+                    static_cast<GLint>(unit));
+            baseInstance = m_gl.GetUniformLocation(program, "SPIRV_Cross_BaseInstance");
+            m_gl.UseProgram(0);
+        }
+        if (m_programCache.enabled()) {
+            if (vertexCopy.name) m_gl.DeleteShader(vertexCopy.name);
+            if (fragmentCopy.name) m_gl.DeleteShader(fragmentCopy.name);
+        }
+        if (compile.separate()) m_gl.Finish();
+
+        lock.lock();
+        if (!compile.separate()) m_applied = {};
+        if (!program) return {};
+        shared = std::ranges::find(m_programs, shaders, &Program::shaders);
+        if (shared == m_programs.end()) {
+            m_programs.push_back({shaders, program, 0, baseInstance});
+            shared = m_programs.end() - 1;
+        } else {
+            m_gl.DeleteProgram(program);
+        }
+        pipeline.program = shared->name;
+        pipeline.baseInstance = shared->baseInstance;
+        ++shared->uses;
+        return {m_pipelines.insert(std::move(pipeline))};
+    }
+    pipeline.program = shared->name;
+    pipeline.baseInstance = shared->baseInstance;
+    ++shared->uses;
 
     return {m_pipelines.insert(std::move(pipeline))};
 }
