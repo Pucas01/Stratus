@@ -13,7 +13,7 @@ namespace stratus {
 
 /// @brief Options for createShaderCompiler. Paths are UTF-8.
 struct ShaderCompilerDesc {
-    /// Compiled shaders are read from and written to this directory.
+    /// Compiled shaders are read from and written to one file in this directory.
     const char* cacheDirectory = nullptr;
     /// Read-only directory of precompiled shaders, searched first.
     const char* shippedDirectory = nullptr;

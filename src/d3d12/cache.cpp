@@ -5,7 +5,6 @@
 #include <d3dcompiler.h>
 
 #include <cstring>
-#include <fstream>
 
 using Microsoft::WRL::ComPtr;
 
@@ -25,27 +24,24 @@ std::string cacheName(const std::string& source, const char* profile) {
     return cacheFileName({settings, source}, "dxbc");
 }
 
-ComPtr<ID3DBlob> read(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) return nullptr;
-    const std::streamoff size = file.tellg();
-    if (size < static_cast<std::streamoff>(kDxbcHeaderBytes)) return nullptr;
-    ComPtr<ID3DBlob> code;
-    if (FAILED(D3DCreateBlob(static_cast<SIZE_T>(size), &code))) return nullptr;
-    file.seekg(0);
-    file.read(static_cast<char*>(code->GetBufferPointer()), size);
-    const auto* bytes = static_cast<const std::byte*>(code->GetBufferPointer());
+ComPtr<ID3DBlob> read(const std::filesystem::path& directory, const std::string& name) {
+    const std::vector<std::byte> bytes = readCache(directory, name);
+    if (bytes.size() < kDxbcHeaderBytes) return nullptr;
     uint32_t magic = 0;
     uint32_t length = 0;
-    std::memcpy(&magic, bytes, sizeof(magic));
-    std::memcpy(&length, bytes + kDxbcSizeOffset, sizeof(length));
-    if (!file || magic != kDxbcMagic || length != static_cast<uint64_t>(size)) return nullptr;
+    std::memcpy(&magic, bytes.data(), sizeof(magic));
+    std::memcpy(&length, bytes.data() + kDxbcSizeOffset, sizeof(length));
+    if (magic != kDxbcMagic || length != bytes.size()) return nullptr;
+    ComPtr<ID3DBlob> code;
+    if (FAILED(D3DCreateBlob(bytes.size(), &code))) return nullptr;
+    std::memcpy(code->GetBufferPointer(), bytes.data(), bytes.size());
     return code;
 }
 
-void write(const std::filesystem::path& path, ID3DBlob* code) {
-    if (!writeCacheFile(path, {static_cast<const std::byte*>(code->GetBufferPointer()),
-                               code->GetBufferSize()}))
+void write(const std::filesystem::path& directory, const std::string& name, ID3DBlob* code) {
+    if (!writeCache(directory, name,
+                    {static_cast<const std::byte*>(code->GetBufferPointer()),
+                     code->GetBufferSize()}))
         logging::warn("d3d12", "could not write the shader cache");
 }
 
@@ -56,10 +52,10 @@ ComPtr<ID3DBlob> compile(const std::string& source, ShaderStage stage,
     const char* profile = stage == ShaderStage::Vertex    ? "vs_5_1"
                           : stage == ShaderStage::Compute ? "cs_5_1"
                                                           : "ps_5_1";
-    std::filesystem::path path;
+    std::string name;
     if (!cacheDirectory.empty()) {
-        path = cacheDirectory / cacheName(source, profile);
-        if (ComPtr<ID3DBlob> cached = read(path)) return cached;
+        name = cacheName(source, profile);
+        if (ComPtr<ID3DBlob> cached = read(cacheDirectory, name)) return cached;
     }
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
@@ -69,7 +65,7 @@ ComPtr<ID3DBlob> compile(const std::string& source, ShaderStage stage,
                        errors ? static_cast<const char*>(errors->GetBufferPointer()) : "failed");
         return nullptr;
     }
-    if (!path.empty()) write(path, code.Get());
+    if (!name.empty()) write(cacheDirectory, name, code.Get());
     return code;
 }
 

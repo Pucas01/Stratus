@@ -26,6 +26,12 @@ size_t filesIn(const std::filesystem::path& directory) {
     return count;
 }
 
+uintmax_t packSize(const std::filesystem::path& directory) {
+    std::error_code error;
+    const uintmax_t size = std::filesystem::file_size(directory / "stratus_cache.bin", error);
+    return error ? 0 : size;
+}
+
 bool expect(bool condition, const char* what) {
     if (!condition) stratus::logging::error("test", "compiler: %s", what);
     return condition;
@@ -44,8 +50,9 @@ int main() {
     const stratus::ShaderSource fragment{stratus::ShaderStage::Fragment, source};
 
     const auto first = compiler->compile(fragment);
-    bool passed = expect(!first.empty() && filesIn(cache) == 1, "compiled shader was not cached");
-    passed &= expect(compiler->compile(fragment) == first && filesIn(cache) == 1,
+    bool passed = expect(!first.empty() && filesIn(cache) == 1 && packSize(cache) > first.size(), "compiled shader was not cached");
+    const uintmax_t single = packSize(cache);
+    passed &= expect(compiler->compile(fragment) == first && packSize(cache) == single,
                      "cached shader differs");
 
     const auto shipped = stratus::createShaderCompiler(
@@ -57,7 +64,7 @@ int main() {
     const bool broken =
         !compiler->compile({stratus::ShaderStage::Fragment, "float4 main() {"}).empty();
     stratus::logging::setMinLevel(stratus::LogLevel::Info);
-    passed &= expect(!broken && filesIn(cache) == 1, "broken source produced a shader");
+    passed &= expect(!broken && packSize(cache) == single, "broken source produced a shader");
 
     std::atomic<int> failures{0};
     std::vector<std::thread> workers;
@@ -70,7 +77,13 @@ int main() {
         });
     for (std::thread& worker : workers)
         worker.join();
-    passed &= expect(failures == 0 && filesIn(cache) == 1 + kShadersPerThread,
+    const auto reader = stratus::createShaderCompiler(
+        {.cacheDirectory = other.c_str(), .shippedDirectory = cache.c_str()});
+    for (int i = 0; i < kShadersPerThread; ++i) {
+        const std::string code = shaderReturning(i + 2);
+        if (reader->compile({stratus::ShaderStage::Fragment, code}).empty()) ++failures;
+    }
+    passed &= expect(failures == 0 && filesIn(cache) == 1 && packSize(other) == 0,
                      "compiling on several threads failed");
 
     std::filesystem::remove_all(root);

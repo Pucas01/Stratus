@@ -1,14 +1,12 @@
+#include "file_cache.h"
 #include "stratus/log.h"
 #include "stratus/shader_compiler.h"
 
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string>
-#include <thread>
 
 #if defined(STRATUS_HAS_SLANG)
 #include <slang-com-ptr.h>
@@ -55,40 +53,15 @@ std::filesystem::path utf8Path(const char* text) {
     return std::filesystem::path(reinterpret_cast<const char8_t*>(text));
 }
 
-std::vector<std::byte> readCached(const std::filesystem::path& path, bool spirv) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file) return {};
-    const std::streamoff size = file.tellg();
-    if (size < static_cast<std::streamoff>(sizeof(kSpirvMagic))) return {};
-    std::vector<std::byte> code(static_cast<size_t>(size));
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(code.data()), size);
-    if (!file) return {};
+std::vector<std::byte> readCached(const std::filesystem::path& directory, const std::string& name,
+                                  bool spirv) {
+    std::vector<std::byte> code = readCache(directory, name);
+    if (code.size() < sizeof(kSpirvMagic)) return {};
     uint32_t magic = 0;
     std::memcpy(&magic, code.data(), sizeof(magic));
-    if (spirv && (size % sizeof(uint32_t) != 0 || magic != kSpirvMagic)) return {};
+    if (spirv && (code.size() % sizeof(uint32_t) != 0 || magic != kSpirvMagic)) return {};
     return code;
 }
-
-#if defined(STRATUS_HAS_SLANG)
-void writeSpirv(const std::filesystem::path& path, const std::vector<std::byte>& code) {
-    static std::atomic<uint32_t> s_counter{0};
-    std::filesystem::path partial = path;
-    partial += "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) +
-               "." + std::to_string(s_counter++) + ".partial";
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
-    std::ofstream file(partial, std::ios::binary);
-    file.write(reinterpret_cast<const char*>(code.data()),
-               static_cast<std::streamsize>(code.size()));
-    file.close();
-    if (file) std::filesystem::rename(partial, path, error);
-    if (!file || error) {
-        logging::warn("shader", "could not write the shader cache");
-        std::filesystem::remove(partial, error);
-    }
-}
-#endif
 
 class CachingCompiler final : public ShaderCompiler {
 public:
@@ -130,14 +103,15 @@ std::vector<std::byte> CachingCompiler::compile(const ShaderSource& source) {
     const std::string name = cacheName(source, m_custom);
     for (const std::filesystem::path* directory : {&m_shipped, &m_cache}) {
         if (directory->empty()) continue;
-        std::vector<std::byte> cached = readCached(*directory / name, !m_custom.build);
+        std::vector<std::byte> cached = readCached(*directory, name, !m_custom.build);
         if (!cached.empty()) return cached;
     }
 
 #if defined(STRATUS_HAS_SLANG)
     std::vector<std::byte> code = build(source);
     if (!code.empty() && m_custom.build) code = m_custom.build(code, source.stage);
-    if (!code.empty() && !m_cache.empty()) writeSpirv(m_cache / name, code);
+    if (!code.empty() && !m_cache.empty() && !writeCache(m_cache, name, code))
+        logging::warn("shader", "could not write the shader cache");
     return code;
 #else
     logging::error("shader", "shader is not cached and Stratus was built without Slang");

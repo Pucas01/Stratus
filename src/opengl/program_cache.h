@@ -15,7 +15,7 @@ public:
     void store(GLuint program, const std::string& vertex, const std::string& fragment) const;
 
 private:
-    std::filesystem::path path(const std::string& vertex, const std::string& fragment) const;
+    std::string name(const std::string& vertex, const std::string& fragment) const;
 
     const Functions* m_gl = nullptr;
     std::filesystem::path m_directory;
